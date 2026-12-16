@@ -1,0 +1,91 @@
+name: Release
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version from the tag
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if ($tag -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') { throw "Tag '$tag' is not vMAJOR.MINOR.PATCH[-suffix]" }
+          $version = $Matches[1]
+          # -beta / -rc (or any other suffix) => GitHub pre-release, seen by the Beta channel only.
+          $pre = if ($version -match '-') { 'true' } else { 'false' }
+          $cargo = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'deezrust' | Select-Object -ExpandProperty version
+          if ($cargo -ne $version) { throw "Tag version $version differs from the deezrust crate version $cargo; bump Cargo.toml first." }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "prerelease=$pre" >> $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build deezrust (release)
+        run: cargo build -p deezrust --release
+
+      - name: Install Inno Setup if the runner lacks it
+        shell: pwsh
+        run: |
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe" -ErrorAction Stop | Select-Object -First 1
+          }
+          "ISCC=$($iscc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Build installer, portable zip and checksums
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & $env:ISCC "/DAppVersion=$env:VERSION" "/DSourceExe=..\..\target\release\deezrust.exe" "/DOutputDir=..\..\dist" packaging\windows\deezrust.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed" }
+
+          $stage = "dist\stage\DeezRust"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target\release\deezrust.exe $stage
+          Copy-Item README.md $stage
+          Compress-Archive -Path "$stage" -DestinationPath "dist\DeezRust-$env:VERSION-x64-portable.zip"
+          Remove-Item -Recurse -Force dist\stage
+
+          # `sha256sum` format, LF line ends, no BOM: what dz-updater parses.
+          $lines = Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS' | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          [System.IO.File]::WriteAllText("$PWD\dist\SHA256SUMS", (($lines -join "`n") + "`n"))
+          Get-Content dist\SHA256SUMS
+          if (-not (Test-Path "dist\DeezRust-Setup-$env:VERSION-x64.exe")) { throw "installer missing" }
+
+      - name: Create the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          PRERELEASE: ${{ steps.ver.outputs.prerelease }}
+        run: |
+          $ghArgs = @(
+            'release', 'create', "${{ github.ref_name }}",
+            "dist/DeezRust-Setup-$env:VERSION-x64.exe",
+            "dist/DeezRust-$env:VERSION-x64-portable.zip",
+            "dist/SHA256SUMS",
+            '--title', "DeezRust $env:VERSION",
+            '--generate-notes',
+            '--verify-tag'
+          )
+          if ($env:PRERELEASE -eq 'true') { $ghArgs += '--prerelease' }
+          gh @ghArgs
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
