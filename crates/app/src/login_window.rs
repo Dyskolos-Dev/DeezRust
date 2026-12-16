@@ -52,6 +52,7 @@ pub fn run(title: &str) -> Result<(), Box<dyn std::error::Error>> {
     });
     let window = WindowBuilder::new()
         .with_title(title)
+        .with_window_icon(window_icon())
         .with_inner_size(LogicalSize::new(520.0, 800.0))
         .with_min_inner_size(LogicalSize::new(380.0, 480.0))
         .build(&event_loop)?;
@@ -98,6 +99,17 @@ pub fn run(title: &str) -> Result<(), Box<dyn std::error::Error>> {
         }
         *flow = ControlFlow::WaitUntil(next_check);
     })
+}
+
+/// The logo, for the title bar and the taskbar.
+#[cfg(windows)]
+fn window_icon() -> Option<tao::window::Icon> {
+    let png = include_bytes!("../../../assets/brand/generated/icon-256.png");
+    let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
+        .ok()?
+        .into_rgba8();
+    let (width, height) = rgba.dimensions();
+    tao::window::Icon::from_rgba(rgba.into_raw(), width, height).ok()
 }
 
 /// Where WebView2 keeps its files while the window is open.

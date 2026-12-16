@@ -35,11 +35,13 @@ AppId={{8F3C5B6E-2D4A-4C71-9B1E-6A7D0F5E3C21}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=Dyskolos
-AppPublisherURL=https://github.com/Dyskolos-Dev/DeezRust
-AppSupportURL=https://github.com/Dyskolos-Dev/DeezRust/issues
+AppPublisher=Dyskolos_
+AppPublisherURL=https://dyskolos.fr
+AppSupportURL=https://dyskolos.fr
 AppUpdatesURL=https://github.com/Dyskolos-Dev/DeezRust/releases
 VersionInfoVersion={#NumericVersion}.0
+VersionInfoCompany=Dyskolos_
+VersionInfoCopyright=Made with a heart by Dyskolos_ - https://dyskolos.fr
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} Setup
 
@@ -56,7 +58,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 
 OutputDir={#OutputDir}
 OutputBaseFilename=DeezRust-Setup-{#AppVersion}-x64
-SetupIconFile=deezrust.ico
+; The logo, made by `cargo run -p deezrust --example gen_brand` and committed.
+SetupIconFile=..\..\assets\brand\generated\deezrust.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName={#AppName}
 Compression=lzma2/max
@@ -80,8 +83,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+; The icon is the one embedded in the exe (build.rs), spelled out so that shortcuts never
+; fall back to a generic one.
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Run]
 ; Interactive install: the usual "Launch DeezRust" checkbox on the last page.

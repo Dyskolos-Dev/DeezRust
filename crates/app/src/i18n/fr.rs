@@ -189,7 +189,6 @@ pub const STRINGS: &[(&str, &str)] = &[
         "login.subtitle",
         "Connectez-vous pour retrouver votre musique.",
     ),
-    ("login.title", "Bienvenue sur DeezRust"),
     (
         "login.window_failed",
         "La fenêtre de connexion n'a pas pu s'ouvrir\u{a0}: {error}. Vous pouvez coller un ARL.",

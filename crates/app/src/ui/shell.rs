@@ -3,9 +3,10 @@ use crate::app::{App, Ctx, Element, Message, Panel, Session, MAIN_SCROLL, SEARCH
 use crate::backend::UpdateStatus;
 use crate::pages;
 use crate::route::Route;
+use crate::ui::brand;
 use crate::ui::dialog::{self, PlaylistMsg};
 use crate::ui::style;
-use crate::ui::theme::{alpha, layout, radius, size, space, BLACK, SEMIBOLD};
+use crate::ui::theme::{alpha, layout, radius, size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::{icon_button, icon_button_tip, link, secondary, with_tip};
 use crate::ui::widgets::context_menu::{self, dropdown};
 use crate::ui::widgets::cover::art;
@@ -41,12 +42,9 @@ pub fn view(app: &App) -> Element<'_> {
 /// The start screen; `problem` is why the saved session cannot be used yet, and whether it is
 /// being tried again.
 fn splash<'a>(cx: &Ctx<'a>, problem: Option<(&'a String, bool)>) -> Element<'a> {
-    let mut content = column![
-        icon(Icon::AudioLines, 56.0).color(cx.pal.accent),
-        text("DeezRust").size(size::H1).font(BLACK),
-    ]
-    .spacing(space::M)
-    .align_x(Alignment::Center);
+    let mut content = column![brand::logo(72.0), brand::wordmark(cx.pal, size::H1)]
+        .spacing(space::M)
+        .align_x(Alignment::Center);
     if let Some((reason, trying)) = problem {
         content = content
             .push(text(reason.as_str()).size(size::BODY).color(cx.pal.muted))
@@ -368,12 +366,8 @@ fn heading<'a>(cx: &Ctx<'a>, label: &'a str) -> Element<'a> {
 fn sidebar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let current = app.history.current();
     let pal = cx.pal;
-    let logo = row![
-        icon(Icon::AudioLines, 26.0).color(pal.accent),
-        text("DeezRust").size(size::H3 + 2.0).font(BLACK),
-    ]
-    .spacing(space::S)
-    .align_y(Alignment::Center);
+    // The sidebar has one width for now; `narrow` is for a collapsed one.
+    let logo = brand::lockup(pal, false);
 
     let main_nav = column![
         nav_entry(cx, Icon::House, cx.t("nav.home"), Route::Home, current),
