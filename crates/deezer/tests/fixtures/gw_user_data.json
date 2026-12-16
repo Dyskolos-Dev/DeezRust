@@ -1,0 +1,33 @@
+{
+  "error": [],
+  "results": {
+    "USER": {
+      "USER_ID": 1234567890,
+      "BLOG_NAME": "dz-tester",
+      "USER_PICTURE": "8f2c1a9d4b7e6f5a3c2b1d0e9f8a7b6c",
+      "INSCRIPTION_DATE": "2015-04-01 10:00:00",
+      "LOVEDTRACKS_ID": "9876543210",
+      "OPTIONS": {
+        "license_token": "fixture-license-token",
+        "license_country": "FR",
+        "web_hq": true,
+        "web_lossless": true,
+        "mobile_hq": true,
+        "mobile_lossless": true,
+        "ads_display": false,
+        "expiration_timestamp": 1924988400,
+        "web_sound_quality": {"low": true, "standard": true, "high": true, "lossless": true, "reality": false}
+      },
+      "SETTING": {"global": {"language": "fr"}}
+    },
+    "SETTING_LANG": "fr",
+    "SETTING_LOCALE": "fr_FR",
+    "OFFER_NAME": "Deezer Premium",
+    "OFFER_ID": 600,
+    "COUNTRY": "FR",
+    "checkForm": "fixture-api-token",
+    "FROM_ONBOARDING": "false",
+    "CUSTO": "",
+    "SERVER_TIMESTAMP": 1765000000
+  }
+}

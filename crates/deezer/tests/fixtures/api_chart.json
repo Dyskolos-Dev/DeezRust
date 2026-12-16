@@ -1,0 +1,38 @@
+{
+  "tracks": {
+    "data": [
+      {"id": 3135556, "title": "Harder, Better, Faster, Stronger", "title_short": "Harder, Better, Faster, Stronger", "duration": 224, "position": 1, "explicit_lyrics": false, "md5_image": "2e018122cb56986277102d2041a592c8",
+       "artist": {"id": 27, "name": "Daft Punk", "picture_small": "https://cdn-images.dzcdn.net/images/artist/f2bc007e9133c946ac3c3907ddc5d2ea/56x56-000000-80-0-0.jpg", "radio": true, "type": "artist"},
+       "album": {"id": 302127, "title": "Discovery", "cover_small": "https://cdn-images.dzcdn.net/images/cover/2e018122cb56986277102d2041a592c8/56x56-000000-80-0-0.jpg", "md5_image": "2e018122cb56986277102d2041a592c8", "type": "album"},
+       "type": "track"}
+    ],
+    "total": 10
+  },
+  "albums": {
+    "data": [
+      {"id": 302127, "title": "Discovery", "md5_image": "2e018122cb56986277102d2041a592c8", "record_type": "album", "explicit_lyrics": false, "position": 1, "artist": {"id": 27, "name": "Daft Punk", "type": "artist"}, "type": "album"}
+    ],
+    "total": 10
+  },
+  "artists": {
+    "data": [
+      {"id": 27, "name": "Daft Punk", "picture_medium": "https://cdn-images.dzcdn.net/images/artist/f2bc007e9133c946ac3c3907ddc5d2ea/250x250-000000-80-0-0.jpg", "radio": true, "position": 1, "type": "artist"}
+    ],
+    "total": 10
+  },
+  "playlists": {
+    "data": [
+      {"id": 3155776842, "title": "Top France", "public": true, "nb_tracks": 50, "picture_type": "playlist", "md5_image": "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d", "checksum": "x",
+       "user": {"id": 637006841, "name": "Deezer Charts", "type": "user"}, "type": "playlist"}
+    ],
+    "total": 10
+  },
+  "podcasts": {
+    "data": [
+      {"id": 1234, "title": "Tech Talk", "description": "Weekly tech news.", "available": true, "fans": 1000,
+       "picture_small": "https://cdn-images.dzcdn.net/images/talk/0123456789abcdef0123456789abcdef/56x56-000000-80-0-0.jpg", "type": "podcast"}
+    ],
+    "total": 10
+  },
+  "position": null
+}
