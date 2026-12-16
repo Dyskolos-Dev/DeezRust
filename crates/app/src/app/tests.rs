@@ -536,7 +536,12 @@ async fn resetting_the_look_asks_and_leaves_the_rest() {
 
 #[tokio::test]
 async fn importing_settings_applies_them_or_says_why_not() {
-    let mut app = logged_in(Settings::default()).await;
+    // The toasts are checked in French: don't depend on the machine's language.
+    let mut app = logged_in(Settings {
+        language: Language::French,
+        ..Settings::default()
+    })
+    .await;
     let mut other = Settings::default();
     other.appearance.theme = ThemePreset::Rouille;
     other.appearance.accent = "#A238FF".into();
