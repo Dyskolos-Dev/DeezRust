@@ -450,6 +450,8 @@ pub struct App {
     pub panel: Option<Panel>,
     /// The full-screen player, while it is open (or closing).
     pub full_screen: Option<FullScreen>,
+    /// "Up next" is shown in the full-screen player: remembered while the app runs.
+    pub up_next_open: bool,
     /// Blurred covers behind the full-screen player.
     pub backdrops: Backdrops,
     pub lyrics: HashMap<Id, Loadable<Option<Lyrics>>>,
@@ -552,6 +554,7 @@ impl App {
             playback: Playback::new(volume),
             panel: None,
             full_screen: None,
+            up_next_open: false,
             backdrops: Backdrops::default(),
             lyrics: HashMap::new(),
             lyric_line: None,

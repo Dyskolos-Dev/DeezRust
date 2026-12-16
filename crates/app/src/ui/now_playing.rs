@@ -1,6 +1,8 @@
-//! The full-screen "Now Playing" player: a large cover (or the synced lyrics in big type) on a
-//! blurred copy of it, the controls, and what comes next. Its state is
-//! [`crate::app::FullScreen`].
+//! The full-screen "Now Playing" player: one column centred in the window, on a blurred copy of
+//! the cover. From the top: the large cover (or the synced lyrics in big type, in the same
+//! place), the title, artists and album, the seek bar, the transport, then a discreet row of
+//! secondary controls. "Up next" slides in from the right over it, on demand, without moving it.
+//! Its state is [`crate::app::FullScreen`].
 //!
 //! It is always dark, whatever the theme: it sits on the darkened cover. While it opens or
 //! closes, every colour is seen through how far along it is ([`Pal::faded`]); the controls fade
@@ -13,28 +15,56 @@ use crate::route::Route;
 use crate::ui::player_bar::{seek_bar, volume};
 use crate::ui::shell::device_picker;
 use crate::ui::style;
-use crate::ui::theme::{alpha, mix, size, space, Pal, BLACK, BOLD, SEMIBOLD};
+use crate::ui::theme::{alpha, mix, radius, size, space, Pal, BLACK, BOLD, SEMIBOLD};
 use crate::ui::widgets::buttons::{artist_links, heart, icon_button_tip, link};
 use crate::ui::widgets::cover::art_faded;
 use crate::ui::widgets::icons::{icon, solid, Icon, Solid};
 use crate::ui::widgets::{ellipsize, format_time, skeleton};
 use dz_core::{LyricLine, Track};
 use iced::widget::{
-    button, column, container, image, mouse_area, responsive, row, scrollable, space as gap, stack,
-    text, Column,
+    button, column, container, float, image, mouse_area, responsive, row, scrollable, space as gap,
+    stack, text, Column,
 };
 use iced::{
-    gradient, mouse, Alignment, Background, Color, ContentFit, Length, Padding, Pixels, Radians,
-    Shadow, Size, Vector,
+    gradient, mouse, Alignment, Background, Border, Color, ContentFit, Length, Padding, Pixels,
+    Radians, Shadow, Size, Vector,
 };
 
-/// Height of the top bar and of the controls at the bottom.
-const TOP: f32 = 76.0;
-const BOTTOM: f32 = 148.0;
-/// Width of the "up next" list.
-const SIDE: f32 = 340.0;
-/// How many tracks "up next" lists.
-pub const UP_NEXT: usize = 5;
+/// Height of the top bar; the column never goes under it.
+pub const TOP: f32 = 64.0;
+/// The least room under the column.
+const BOTTOM: f32 = 36.0;
+/// Room on each side of the column.
+const SIDES: f32 = space::XXXL;
+/// The share of the window's height the cover takes, when it fits.
+const COVER_SHARE: f32 = 0.5;
+const MIN_COVER: f32 = 120.0;
+/// Under the cover, from the top: the gap, the title, the gap, artists · album, the gap, the
+/// seek bar, the gap, the transport, the gap, the secondary row. Fixed: nothing moves when the
+/// title or the lyrics change.
+const COVER_GAP: f32 = 30.0;
+const TITLE: f32 = 46.0;
+const TITLE_GAP: f32 = 2.0;
+const SUBTITLE: f32 = 28.0;
+const INFO_GAP: f32 = 22.0;
+const SEEK: f32 = 24.0;
+const SEEK_GAP: f32 = 10.0;
+const TRANSPORT: f32 = 64.0;
+const TRANSPORT_GAP: f32 = 12.0;
+const SECONDARY: f32 = 36.0;
+const INFO: f32 = TITLE + TITLE_GAP + SUBTITLE;
+const CONTROLS: f32 = SEEK + SEEK_GAP + TRANSPORT + TRANSPORT_GAP + SECONDARY;
+/// All of the column under the cover.
+pub const BELOW: f32 = COVER_GAP + INFO + INFO_GAP + CONTROLS;
+/// Width of the seek bar, and of the title and artists line at most.
+pub const SEEK_WIDTH: f32 = 680.0;
+/// The ♥ beside the title (and the same room on its other side, to keep the title centred).
+const HEART: f32 = 40.0;
+/// Width of the "up next" panel, and its room from the window's edges.
+pub const SIDE: f32 = 340.0;
+const SIDE_MARGIN: f32 = space::L;
+/// How many tracks "up next" lists at most: past them, how many more there are.
+pub const UP_NEXT: usize = 500;
 /// The window behind everything.
 const STAGE: Color = Color {
     r: 0x09 as f32 / 255.0,
@@ -43,10 +73,29 @@ const STAGE: Color = Color {
     a: 1.0,
 };
 /// Lyrics: type size, height of one row of text, room around each line, widest column.
-const LYRIC: f32 = 34.0;
-const LYRIC_ROW: f32 = 44.0;
-const LYRIC_GAP: f32 = 18.0;
+const LYRIC: f32 = 30.0;
+const LYRIC_ROW: f32 = 40.0;
+const LYRIC_GAP: f32 = 14.0;
 const LYRICS_WIDTH: f32 = 820.0;
+const MIN_LYRICS_WIDTH: f32 = 320.0;
+
+/// Where the column sits in a window of `room`: the side of the cover (or of the lyrics' height)
+/// and the room above it.
+pub fn placement(room: Size) -> (f32, f32) {
+    let fits = room.height - BELOW - TOP - BOTTOM;
+    let side = (room.height * COVER_SHARE)
+        .min(fits)
+        .min(room.width * 0.55)
+        .max(MIN_COVER);
+    // Centred in the window, unless the top bar is in the way: then just under it.
+    let top = ((room.height - side - BELOW) / 2.0).max(TOP);
+    (side.floor(), top.floor())
+}
+
+/// Width of the title, artists line and seek bar in a window `width` pixels wide.
+fn info_width(width: f32) -> f32 {
+    SEEK_WIDTH.min(width - 2.0 * SIDES).max(240.0)
+}
 
 pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
     let animations = cx.animations;
@@ -66,47 +115,20 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
     // Opening, the content rises into place.
     let rise = (1.0 - shown) * 40.0;
 
-    let main = match fs.view {
-        FsView::Cover => cover_view(app, &info, shown, interactive),
-        FsView::Lyrics => lyrics_view(app, &info, shown, interactive),
-    };
-    let main = container(main)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding {
-            top: TOP + rise,
-            right: if fs.up_next {
-                SIDE + space::XXL
-            } else {
-                space::XXXL
-            },
-            bottom: BOTTOM - rise,
-            left: space::XXXL,
-        });
-
-    let mut layers = vec![backdrop(fs, shown, animations), main.into()];
+    let centre =
+        responsive(move |room: Size| centre(app, &info, &ctl, fs, room, rise, shown, interactive));
+    let mut layers = vec![backdrop(fs, shown, animations), centre.into()];
     if interactive {
-        let middle: Element<'a> = if fs.up_next {
-            row![
-                gap().width(Length::Fill),
-                container(up_next(app, &ctl, shown * controls))
-                    .width(SIDE)
-                    .height(Length::Fill)
-                    .padding(Padding::default().bottom(space::L)),
-            ]
-            .padding(Padding::default().right(space::XL))
-            .into()
-        } else {
-            gap().into()
+        layers.push(column![top_bar(app, &ctl, fs), gap().height(Length::Fill)].into());
+    }
+    let slid = fs.up_next_shown(animations);
+    let panel_controls = fs.up_next_controls(animations);
+    if slid > 0.0 && panel_controls > 0.0 {
+        let panel = Ctx {
+            pal: stage.faded(shown * panel_controls),
+            ..*cx
         };
-        layers.push(
-            column![
-                top_bar(app, &ctl, fs),
-                container(middle).height(Length::Fill),
-                bottom_bar(app, &ctl, fs),
-            ]
-            .into(),
-        );
+        layers.push(up_next(app, &panel, shown * panel_controls, slid));
     }
     let area = mouse_area(
         container(stack(layers).width(Length::Fill).height(Length::Fill)).style(move |_| {
@@ -117,7 +139,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
         }),
     )
     .on_move(|_| Message::FullScreen(FsMsg::Motion));
-    if interactive {
+    if interactive || fs.over_up_next {
         area.into()
     } else {
         area.interaction(mouse::Interaction::Hidden).into()
@@ -143,9 +165,9 @@ fn backdrop<'a>(fs: &FullScreen, shown: f32, animations: bool) -> Element<'a> {
         None => layers.push(layer(&fs.backdrop, shown)),
     }
     let scrim = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.28 * shown))
-        .add_stop(0.55, Color::from_rgba(0.0, 0.0, 0.0, 0.40 * shown))
-        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.72 * shown));
+        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.30 * shown))
+        .add_stop(0.5, Color::from_rgba(0.0, 0.0, 0.0, 0.36 * shown))
+        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.62 * shown));
     layers.push(
         container(gap())
             .width(Length::Fill)
@@ -185,6 +207,70 @@ fn layer<'a>(layer: &Layer, opacity: f32) -> Element<'a> {
     }
 }
 
+/// The centred column: what is shown (cover or lyrics), the track, and the controls.
+#[allow(clippy::too_many_arguments)]
+fn centre<'a>(
+    app: &'a App,
+    info: &Ctx<'a>,
+    ctl: &Ctx<'a>,
+    fs: &'a FullScreen,
+    room: Size,
+    rise: f32,
+    shown: f32,
+    interactive: bool,
+) -> Element<'a> {
+    let (side, top) = placement(room);
+    let width = info_width(room.width);
+    let track = app.playback.track.as_ref();
+    let main: Element<'a> = match (track, fs.view) {
+        (None, _) => nothing(info, side),
+        (Some(track), FsView::Cover) => big_cover(info, track, side, shown),
+        (Some(track), FsView::Lyrics) => {
+            // Narrower while "up next" is out, so that no line goes under it.
+            let panel = if fs.up_next {
+                2.0 * (SIDE + SIDE_MARGIN + space::L)
+            } else {
+                0.0
+            };
+            let lyrics_width = LYRICS_WIDTH
+                .min(room.width - 2.0 * SIDES - panel)
+                .max(MIN_LYRICS_WIDTH);
+            lyrics(app, info, track, Size::new(lyrics_width, side), interactive)
+        }
+    };
+    let details: Element<'a> = match track {
+        Some(track) => details(info, track, width, interactive),
+        None => gap().height(INFO).into(),
+    };
+    let controls: Element<'a> = if interactive {
+        controls(app, ctl, fs, width)
+    } else {
+        // Hidden, they keep their room: nothing above them moves.
+        gap().height(CONTROLS).into()
+    };
+    container(
+        column![
+            container(main).center_x(Length::Fill).height(side),
+            gap().height(COVER_GAP),
+            details,
+            gap().height(INFO_GAP),
+            controls,
+        ]
+        .width(Length::Fill)
+        .align_x(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .padding(Padding {
+        top: top + rise,
+        right: SIDES,
+        bottom: 0.0,
+        left: SIDES,
+    })
+    .clip(true)
+    .into()
+}
+
 /// The cover, lifted off the backdrop by a soft shadow.
 fn big_cover<'a>(cx: &Ctx<'a>, track: &Track, side: f32, shown: f32) -> Element<'a> {
     let r = (side * 0.025).clamp(6.0, 14.0);
@@ -207,61 +293,98 @@ fn big_cover<'a>(cx: &Ctx<'a>, track: &Track, side: f32, shown: f32) -> Element<
         .into()
 }
 
-/// Title, ♥, artists and album. Artists and album lead to their page (which closes the player),
-/// unless the controls are hidden: then nothing reacts under the hidden cursor.
-fn info<'a>(
-    cx: &Ctx<'a>,
-    track: &'a Track,
-    title_size: f32,
-    centred: bool,
-    interactive: bool,
-) -> Element<'a> {
+/// How many characters of `size`-pixel bold type fit `width` pixels, on the safe side.
+fn fitting(width: f32, size: f32) -> usize {
+    (width / (size * 0.6)).max(8.0) as usize
+}
+
+/// The title with its ♥, then artists · album, all centred and of a fixed height. Artists and
+/// album lead to their page (which closes the player), unless the controls are hidden: then
+/// nothing reacts under the hidden cursor.
+fn details<'a>(cx: &Ctx<'a>, track: &'a Track, width: f32, interactive: bool) -> Element<'a> {
     let pal = cx.pal;
     let episode = is_episode(track);
-    let soft = alpha(pal.text, pal.text.a * 0.78);
-    let title = text(ellipsize(&track.title, if centred { 44 } else { 26 }))
-        .size(title_size)
+    let soft = alpha(pal.text, pal.text.a * 0.72);
+    let room = width - 2.0 * HEART;
+    let title = text(ellipsize(&track.title, fitting(room, size::H1)))
+        .size(size::H1)
         .font(BLACK)
         .color(pal.text)
-        .wrapping(text::Wrapping::None);
-    let mut head = row![title].spacing(space::M).align_y(Alignment::Center);
-    if !episode {
-        head = head.push(heart(pal, track, cx.favourites.contains(&track.id)));
-    }
-    let lead = size::LEAD + 2.0;
+        .wrapping(text::Wrapping::None)
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+    let love: Element<'a> = match (episode, interactive) {
+        (true, _) => gap().into(),
+        (false, true) => heart(pal, track, cx.favourites.contains(&track.id)),
+        // Hidden controls: the same heart, that does nothing.
+        (false, false) => {
+            let glyph: Element<'a> = if cx.favourites.contains(&track.id) {
+                solid(Solid::Heart, 16.0, pal.accent).into()
+            } else {
+                icon(Icon::Heart, 16.0).color(pal.muted).into()
+            };
+            container(glyph).center(32).into()
+        }
+    };
+    // The ♥ sits at the end of the line, the same room left empty at its start: the title is
+    // centred, and the ♥ does not move with its length.
+    let head = row![
+        gap().width(HEART),
+        container(title).width(room).clip(true),
+        container(love).width(HEART).align_x(Alignment::End),
+    ]
+    .height(TITLE)
+    .align_y(Alignment::Center);
+
+    let lead = size::LEAD + 1.0;
     let page = if episode {
         Route::Podcast(track.album.id)
     } else {
         Route::Album(track.album.id)
     };
-    let album_label = ellipsize(&track.album.title, 40);
+    let album_label = ellipsize(&track.album.title, fitting(room * 0.5, lead));
     let album: Element<'a> = if interactive {
-        link(pal, album_label, size::LEAD, soft, Message::Navigate(page)).into()
+        link(pal, album_label, lead, soft, Message::Navigate(page)).into()
     } else {
-        text(album_label).size(size::LEAD).color(soft).into()
+        text(album_label)
+            .size(lead)
+            .color(soft)
+            .wrapping(text::Wrapping::None)
+            .into()
     };
-    let mut lines = column![head].spacing(space::XS);
+    let mut line = row![].align_y(Alignment::Center);
     if !episode {
         let artists: Element<'a> = if interactive {
             artist_links(cx, &track.artists, lead, pal.text)
         } else {
-            text(track.artist_names())
+            text(ellipsize(&track.artist_names(), fitting(room * 0.5, lead)))
                 .size(lead)
                 .color(pal.text)
                 .wrapping(text::Wrapping::None)
                 .into()
         };
-        lines = lines.push(artists);
+        line = line.push(artists).push(
+            text("  ·  ")
+                .size(lead)
+                .color(alpha(pal.text, pal.text.a * 0.5)),
+        );
     }
-    lines = lines.push(album);
-    if centred {
-        lines.align_x(Alignment::Center).into()
-    } else {
-        lines.into()
-    }
+    line = line.push(album);
+    column![
+        head,
+        gap().height(TITLE_GAP),
+        container(line)
+            .center_x(Length::Fixed(room))
+            .height(SUBTITLE)
+            .clip(true),
+    ]
+    .width(width)
+    .align_x(Alignment::Center)
+    .into()
 }
 
-fn nothing<'a>(cx: &Ctx<'a>) -> Element<'a> {
+/// Nothing plays: in the cover's place.
+fn nothing<'a>(cx: &Ctx<'a>, side: f32) -> Element<'a> {
     container(
         column![
             icon(Icon::AudioLines, 64.0).color(cx.pal.muted),
@@ -273,46 +396,23 @@ fn nothing<'a>(cx: &Ctx<'a>) -> Element<'a> {
         .spacing(space::L)
         .align_x(Alignment::Center),
     )
-    .center(Length::Fill)
+    .center_x(Length::Fill)
+    .center_y(side)
     .into()
 }
 
-fn cover_view<'a>(app: &'a App, cx: &Ctx<'a>, shown: f32, interactive: bool) -> Element<'a> {
-    let Some(track) = &app.playback.track else {
-        return nothing(cx);
-    };
-    let cx = *cx;
-    responsive(move |room: Size| {
-        let side = (room.height - 150.0)
-            .min(room.width * 0.9)
-            .clamp(120.0, 640.0);
-        container(
-            column![
-                big_cover(&cx, track, side, shown),
-                info(&cx, track, size::H1, true, interactive),
-            ]
-            .spacing(space::XL + 4.0)
-            .align_x(Alignment::Center),
-        )
-        .center(Length::Fill)
-        .into()
-    })
-    .into()
-}
-
-fn lyrics_view<'a>(app: &'a App, cx: &Ctx<'a>, shown: f32, interactive: bool) -> Element<'a> {
-    let Some(track) = &app.playback.track else {
-        return nothing(cx);
-    };
+/// The lyrics in the cover's place, `room` large: the synced ones with the current line in the
+/// middle, highlighted.
+fn lyrics<'a>(
+    app: &'a App,
+    cx: &Ctx<'a>,
+    track: &Track,
+    room: Size,
+    interactive: bool,
+) -> Element<'a> {
     let pal = cx.pal;
-    let side = column![
-        big_cover(cx, track, 260.0, shown),
-        info(cx, track, size::H2, false, interactive),
-    ]
-    .spacing(space::XL)
-    .width(300);
-    let lyrics: Element<'a> = match app.lyrics.get(&track.id) {
-        None | Some(Loadable::Loading) => container(skeleton::rows(cx, 6))
+    let body: Element<'a> = match app.lyrics.get(&track.id) {
+        None | Some(Loadable::Loading) => container(skeleton::rows(cx, 5))
             .center_y(Length::Fill)
             .into(),
         Some(Loadable::Failed(e)) => notice(cx, Icon::CircleAlert, cx.t("error.title"), e.clone()),
@@ -325,33 +425,28 @@ fn lyrics_view<'a>(app: &'a App, cx: &Ctx<'a>, shown: f32, interactive: bool) ->
         Some(Loadable::Loaded(Some(l))) if l.synced.is_empty() => scrollable(
             container(
                 text(l.plain.clone().unwrap_or_default())
-                    .size(size::H2 + 2.0)
+                    .size(size::H2)
                     .font(BOLD)
                     .line_height(1.5)
-                    .color(pal.text),
+                    .color(pal.text)
+                    .width(Length::Fill)
+                    .align_x(Alignment::Center),
             )
-            .padding([space::XXL, space::L]),
+            .padding([space::XL, space::L]),
         )
         .direction(style::slim())
         .height(Length::Fill)
         .style(style::scroll(pal))
         .into(),
         Some(Loadable::Loaded(Some(l))) => {
-            let cx = *cx;
-            let lines = &l.synced;
-            let current = app.current_lyric_line();
-            responsive(move |room: Size| synced(&cx, lines, current, room, interactive)).into()
+            synced(cx, &l.synced, app.current_lyric_line(), room, interactive)
         }
     };
-    row![
-        container(side).center_y(Length::Fill),
-        container(lyrics)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .max_width(LYRICS_WIDTH),
-    ]
-    .spacing(space::XXXL + space::L)
-    .into()
+    container(body)
+        .width(room.width)
+        .height(room.height)
+        .clip(true)
+        .into()
 }
 
 /// The height a lyric takes `width` pixels wide: estimated from its length on the generous
@@ -372,14 +467,14 @@ fn synced<'a>(
     interactive: bool,
 ) -> Element<'a> {
     let pal = cx.pal;
-    let width = room.width.min(LYRICS_WIDTH) - 2.0 * space::S;
+    let width = room.width - 2.0 * space::S;
     let line = |i: usize, distance: usize| -> Element<'a> {
         let lyric = &lines[i];
         let strength = match distance {
             0 => 1.0,
             1 => 0.5,
-            2 => 0.36,
-            _ => 0.26,
+            2 => 0.34,
+            _ => 0.22,
         };
         let label = if lyric.text.is_empty() {
             "♪"
@@ -391,7 +486,9 @@ fn synced<'a>(
                 .size(LYRIC)
                 .line_height(Pixels(LYRIC_ROW))
                 .font(if distance == 0 { BLACK } else { BOLD })
-                .color(alpha(pal.text, pal.text.a * strength)),
+                .color(alpha(pal.text, pal.text.a * strength))
+                .width(Length::Fill)
+                .align_x(Alignment::Center),
         )
         .width(Length::Fill)
         .padding([LYRIC_GAP / 2.0, space::S])
@@ -409,6 +506,7 @@ fn synced<'a>(
                     .line_height(Pixels(LYRIC_ROW))
                     .color(alpha(pal.text, pal.text.a * 0.5)),
             )
+            .center_x(Length::Fill)
             .padding([LYRIC_GAP / 2.0, space::S])
             .into(),
             LYRIC_ROW + LYRIC_GAP,
@@ -518,19 +616,20 @@ fn top_bar<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen) -> Element<'a> {
             .align_x(Alignment::End),
     ]
     .height(TOP)
-    .padding([space::M, space::XL])
+    .padding([space::S, space::XL])
     .align_y(Alignment::Center)
     .into()
 }
 
-/// Seek bar, transport, and the rest of the controls.
-fn bottom_bar<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen) -> Element<'a> {
+/// The seek bar, the transport, then lyrics, "up next", the output and the volume: each row
+/// centred, of a fixed height.
+fn controls<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen, width: f32) -> Element<'a> {
     let pal = cx.pal;
     let pb = &app.playback;
     let has_track = pb.track.is_some();
     let has_lyrics = pb.track.as_ref().is_some_and(|t| t.has_lyrics);
-    let toggle = |glyph, on, tip: &'static str, message| {
-        icon_button_tip(cx, glyph, 20.0, on, cx.t(tip), Some(message))
+    let toggle = |glyph, glyph_size, on, tip: &'static str, message| {
+        icon_button_tip(cx, glyph, glyph_size, on, cx.t(tip), Some(message))
     };
     let skip = |glyph, tip: &'static str, command| {
         icon_button_tip(
@@ -552,7 +651,7 @@ fn bottom_bar<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen) -> Element<'a> {
             26.0,
             pal.bg,
         ))
-        .center(60),
+        .center(TRANSPORT),
     )
     .padding(0)
     .style(style::transport(pal))
@@ -565,6 +664,7 @@ fn bottom_bar<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen) -> Element<'a> {
     let transport = row![
         toggle(
             Icon::Shuffle,
+            20.0,
             pb.shuffle,
             "player.shuffle",
             Message::Player(PlayerCommand::SetShuffle(!pb.shuffle)),
@@ -574,17 +674,18 @@ fn bottom_bar<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen) -> Element<'a> {
         skip(Icon::SkipForward, "player.next", PlayerCommand::Next),
         toggle(
             repeat_glyph,
+            20.0,
             pb.repeat != RepeatMode::Off,
             repeat_tip,
             Message::CycleRepeat,
         ),
     ]
-    .spacing(space::L)
+    .spacing(space::XL)
     .align_y(Alignment::Center);
     let lyrics = icon_button_tip(
         cx,
         Icon::MicVocal,
-        20.0,
+        18.0,
         fs.view == FsView::Lyrics,
         cx.t("player.lyrics"),
         has_lyrics.then_some(Message::FullScreen(FsMsg::View(match fs.view {
@@ -592,60 +693,73 @@ fn bottom_bar<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen) -> Element<'a> {
             FsView::Cover => FsView::Lyrics,
         }))),
     );
-    let left = row![
+    let queue = toggle(
+        Icon::ListMusic,
+        18.0,
+        fs.up_next,
+        if fs.up_next {
+            "fullscreen.hide_next"
+        } else {
+            "fullscreen.show_next"
+        },
+        Message::FullScreen(FsMsg::ToggleUpNext),
+    );
+    let secondary = row![
         lyrics,
-        toggle(
-            Icon::ListMusic,
-            fs.up_next,
-            "player.queue",
-            Message::FullScreen(FsMsg::ToggleUpNext),
-        ),
+        queue,
+        device_picker(app, cx),
+        container(gap().width(1).height(18))
+            .style(style::filled(alpha(pal.text, 0.14 * pal.text.a), 0.0)),
+        volume(app, cx),
     ]
     .spacing(space::S)
     .align_y(Alignment::Center);
-    let right = row![device_picker(app, cx), volume(app, cx)]
-        .spacing(space::S)
-        .align_y(Alignment::Center);
     column![
         container(seek_bar(app, cx, true))
-            .center_x(Length::Fill)
-            .max_width(980),
-        row![
-            container(left).width(Length::FillPortion(1)),
-            container(transport).center_x(Length::FillPortion(1)),
-            container(right)
-                .width(Length::FillPortion(1))
-                .align_x(Alignment::End),
-        ]
-        .align_y(Alignment::Center),
+            .width(width)
+            .height(SEEK)
+            .center_y(SEEK),
+        gap().height(SEEK_GAP),
+        container(transport).center_x(width).height(TRANSPORT),
+        gap().height(TRANSPORT_GAP),
+        container(secondary).center_x(width).height(SECONDARY),
     ]
-    .spacing(space::M)
-    .height(BOTTOM)
-    .padding(Padding {
-        top: space::M,
-        right: space::XXL,
-        bottom: space::XL,
-        left: space::XXL,
-    })
+    .align_x(Alignment::Center)
     .into()
 }
 
-/// The next tracks of the queue; a click plays one.
-fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32) -> Element<'a> {
+/// "Up next", over the right of the window: the tracks after the current one, a click plays
+/// one. `slid` is how far it came in from the right, 0 to 1.
+fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32, slid: f32) -> Element<'a> {
     let pal = cx.pal;
-    let mut list = column![container(
+    let header = row![
         text(cx.t("queue.next"))
             .size(size::H3)
             .font(BOLD)
             .color(pal.text)
-    )
-    .padding(Padding::default().bottom(space::XS))]
-    .spacing(space::XS);
-    let mut any = false;
+            .width(Length::Fill),
+        icon_button_tip(
+            cx,
+            Icon::X,
+            16.0,
+            false,
+            cx.t("fullscreen.hide_next"),
+            Some(Message::FullScreen(FsMsg::UpNext(false))),
+        ),
+    ]
+    .align_y(Alignment::Center)
+    .padding(Padding {
+        top: space::M,
+        right: space::S,
+        bottom: space::S,
+        left: space::L,
+    });
+    let mut list = Column::new().spacing(space::XXS);
+    let mut listed = 0;
     for (index, track) in app.up_next(UP_NEXT) {
-        any = true;
+        listed += 1;
         let entry = row![
-            art_faded(cx, &track.album.cover, 44.0, 6.0, opacity),
+            art_faded(cx, &track.album.cover, 44.0, radius::S, opacity),
             column![
                 text(ellipsize(&track.title, 28))
                     .size(size::BODY)
@@ -673,7 +787,7 @@ fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32) -> Element<'a> {
                 .on_press(Message::PlayFrom(TrackSource::Queue, index)),
         );
     }
-    if !any {
+    if listed == 0 {
         list = list.push(
             container(
                 text(cx.t("fullscreen.end"))
@@ -683,9 +797,58 @@ fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32) -> Element<'a> {
             .padding([space::M, space::S]),
         );
     }
-    container(list)
-        .width(Length::Fill)
-        .padding(space::L)
-        .style(style::glass(pal))
+    let start = app.playback.index.map_or(0, |i| i + 1);
+    let more = app.playback.queue.len().saturating_sub(start + listed);
+    if more > 0 {
+        let more = cx.i18n.tf("queue.more", &[("n", &more.to_string())]);
+        list = list.push(
+            container(text(more).size(size::SMALL).color(pal.faint)).padding([space::S, space::S]),
+        );
+    }
+    let body = scrollable(container(list).padding(Padding {
+        top: 0.0,
+        right: space::M,
+        bottom: space::M,
+        left: space::S,
+    }))
+    .direction(style::slim())
+    .height(Length::Fill)
+    .style(style::scroll_quiet(pal));
+    let a = pal.text.a;
+    let surface = gradient::Linear::new(Radians(std::f32::consts::PI))
+        .add_stop(0.0, Color::from_rgba(0.07, 0.065, 0.09, 0.86 * a))
+        .add_stop(1.0, Color::from_rgba(0.045, 0.04, 0.06, 0.93 * a));
+    let panel = container(column![header, body])
+        .width(SIDE)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(surface.into())),
+            border: Border {
+                color: alpha(Color::WHITE, 0.09 * a),
+                width: 1.0,
+                radius: 18.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.45 * a),
+                offset: Vector::new(0.0, 16.0),
+                blur_radius: 48.0,
+            },
+            text_color: Some(pal.text),
+            ..container::Style::default()
+        });
+    let panel = mouse_area(panel)
+        .on_enter(Message::FullScreen(FsMsg::OverUpNext(true)))
+        .on_exit(Message::FullScreen(FsMsg::OverUpNext(false)));
+    // Sliding, it is drawn moved to the right, out of the window.
+    let away = (1.0 - slid) * (SIDE + SIDE_MARGIN + 24.0);
+    let panel = float(panel).translate(move |_, _| Vector::new(away, 0.0));
+    row![gap().width(Length::Fill), panel]
+        .height(Length::Fill)
+        .padding(Padding {
+            top: TOP,
+            right: SIDE_MARGIN,
+            bottom: SIDE_MARGIN,
+            left: 0.0,
+        })
         .into()
 }

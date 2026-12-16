@@ -819,9 +819,7 @@ impl App {
         }
         match key.as_ref() {
             Key::Named(Named::F11) => self.update(Message::FullScreen(FsMsg::Toggle)),
-            Key::Named(Named::Escape) if self.full_screen.is_some() => {
-                self.update(Message::FullScreen(FsMsg::Close))
-            }
+            Key::Named(Named::Escape) if self.full_screen.is_some() => self.full_screen_escape(),
             Key::Named(Named::Space) if modifiers.is_empty() => {
                 self.player(PlayerCommand::TogglePause)
             }
