@@ -1,0 +1,21 @@
+{
+  "error": [],
+  "results": {
+    "USER": {
+      "USER_ID": "555",
+      "BLOG_NAME": "free-user",
+      "USER_PICTURE": "",
+      "LOVEDTRACKS_ID": "0",
+      "OPTIONS": {
+        "license_token": "fixture-free-license",
+        "web_hq": false,
+        "web_lossless": false,
+        "mobile_hq": false,
+        "mobile_lossless": false
+      }
+    },
+    "OFFER_NAME": "Deezer Free",
+    "COUNTRY": "BE",
+    "checkForm": "fixture-free-token"
+  }
+}

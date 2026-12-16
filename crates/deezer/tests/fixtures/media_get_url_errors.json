@@ -1,0 +1,6 @@
+{
+  "expired": {"data": [{"errors": [{"code": 2001, "message": "Track token has expired"}]}]},
+  "no_rights": {"data": [{"errors": [{"code": 2002, "message": "Track token has no sufficient rights on requested media"}]}]},
+  "license": {"errors": [{"code": 1000, "message": "Invalid license token"}]},
+  "empty_media": {"data": [{"media": []}]}
+}

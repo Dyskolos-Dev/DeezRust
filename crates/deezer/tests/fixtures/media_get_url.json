@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "media": [
+        {
+          "media_type": "FULL",
+          "cipher": {"type": "BF_CBC_STRIPE"},
+          "format": "MP3_320",
+          "sources": [
+            {"url": "https://cdnt-proxy-a.dzcdn.net/api/1/1/a/b/c/0/fixture.mp3?hdnea=exp=1765100000~acl=fixture~hmac=fixture", "provider": "ak"},
+            {"url": "https://cdnt-proxy-b.dzcdn.net/api/1/1/a/b/c/0/fixture.mp3?hdnea=fixture", "provider": "ec"}
+          ],
+          "nbf": 1765000000,
+          "exp": 1765100000
+        }
+      ]
+    }
+  ]
+}

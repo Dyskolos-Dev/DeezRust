@@ -1,0 +1,18 @@
+{
+  "data": {
+    "track": {
+      "id": "3135556",
+      "lyrics": {
+        "id": "2780622",
+        "copyright": "Fixture Music Publishing",
+        "text": "Work it\nMake it\n",
+        "writers": "Thomas Bangalter, Guy-Manuel de Homem-Christo",
+        "synchronizedLines": [
+          {"lrcTimestamp": "[00:12.34]", "line": "Work it", "milliseconds": 12340, "duration": 2100},
+          {"lrcTimestamp": "[00:14.44]", "line": "Make it", "milliseconds": 14440, "duration": 2000},
+          {"lrcTimestamp": "[00:20.00]", "line": "", "milliseconds": 20000, "duration": 0}
+        ]
+      }
+    }
+  }
+}

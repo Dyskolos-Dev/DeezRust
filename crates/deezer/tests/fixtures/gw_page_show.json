@@ -1,0 +1,46 @@
+{
+  "error": [],
+  "results": {
+    "DATA": {
+      "SHOW_ID": "1234",
+      "SHOW_NAME": "Tech Talk",
+      "SHOW_DESCRIPTION": "Weekly tech news.",
+      "SHOW_ART_MD5": "0123456789abcdef0123456789abcdef",
+      "SHOW_TYPE": "0",
+      "__TYPE__": "show"
+    },
+    "EPISODES": {
+      "data": [
+        {
+          "EPISODE_ID": "5001",
+          "EPISODE_TITLE": "Episode 57",
+          "EPISODE_DESCRIPTION": "This week.",
+          "SHOW_ID": "1234",
+          "SHOW_NAME": "Tech Talk",
+          "SHOW_ART_MD5": "0123456789abcdef0123456789abcdef",
+          "EPISODE_IMAGE_MD5": "aaaabbbbccccddddeeeeffff00001111",
+          "DURATION": "1800",
+          "EPISODE_PUBLISHED_TIMESTAMP": "2026-11-02 06:00:00",
+          "EPISODE_DIRECT_STREAM_URL": "https://podcasts.example.com/ep1.mp3",
+          "EPISODE_URL": "https://podcasts.example.com/ep1-alt.mp3",
+          "__TYPE__": "episode"
+        },
+        {
+          "EPISODE_ID": 5000,
+          "EPISODE_TITLE": "Episode 56",
+          "SHOW_ID": 1234,
+          "SHOW_ART_MD5": "0123456789abcdef0123456789abcdef",
+          "EPISODE_IMAGE_MD5": "",
+          "DURATION": 1700,
+          "EPISODE_PUBLISHED_TIMESTAMP": "2026-10-26 06:00:00",
+          "EPISODE_DIRECT_STREAM_URL": "",
+          "EPISODE_URL": "https://podcasts.example.com/ep0.mp3",
+          "__TYPE__": "episode"
+        }
+      ],
+      "count": 2,
+      "total": 57,
+      "filtered_count": 0
+    }
+  }
+}

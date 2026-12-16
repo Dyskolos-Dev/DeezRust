@@ -1,0 +1,60 @@
+{
+  "error": [],
+  "results": {
+    "DATA": {
+      "PLAYLIST_ID": "1479458365",
+      "TITLE": "Electro Classics",
+      "DESCRIPTION": "The essentials.",
+      "PLAYLIST_PICTURE": "9c3d6f1e2a4b5c6d7e8f9a0b1c2d3e4f",
+      "PICTURE_TYPE": "playlist",
+      "PARENT_USER_ID": "2529",
+      "PARENT_USERNAME": "Deezer Electro",
+      "PARENT_USER_PICTURE": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+      "NB_SONG": 120,
+      "DURATION": 28800,
+      "STATUS": 0,
+      "NB_FAN": 50000,
+      "CHECKSUM": "abc",
+      "__TYPE__": "playlist"
+    },
+    "SONGS": {
+      "data": [
+        {
+          "SNG_ID": "3135556",
+          "SNG_TITLE": "Harder, Better, Faster, Stronger",
+          "ART_ID": "27",
+          "ART_NAME": "Daft Punk",
+          "ALB_ID": "302127",
+          "ALB_TITLE": "Discovery",
+          "ALB_PICTURE": "2e018122cb56986277102d2041a592c8",
+          "DURATION": "224",
+          "FILESIZE_MP3_128": "3590000",
+          "TRACK_TOKEN": "t1",
+          "__TYPE__": "song"
+        },
+        {
+          "EPISODE_ID": "5001",
+          "EPISODE_TITLE": "An episode in a playlist",
+          "SHOW_ID": "1234",
+          "__TYPE__": "episode"
+        },
+        {
+          "SNG_ID": "1152227",
+          "SNG_TITLE": "D.A.N.C.E.",
+          "ART_ID": "6404",
+          "ART_NAME": "Justice",
+          "ALB_ID": "124680",
+          "ALB_TITLE": "Cross",
+          "ALB_PICTURE": "5f6e7d8c9b0a1f2e3d4c5b6a79881726",
+          "DURATION": "242",
+          "FILESIZE_MP3_128": "3870000",
+          "TRACK_TOKEN": "t2",
+          "__TYPE__": "song"
+        }
+      ],
+      "count": 3,
+      "total": 120,
+      "filtered_count": 0
+    }
+  }
+}

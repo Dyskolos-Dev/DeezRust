@@ -1,0 +1,11 @@
+{
+  "error": [],
+  "results": {
+    "USER": {
+      "USER_ID": 0,
+      "OPTIONS": {"web_hq": false}
+    },
+    "COUNTRY": "FR",
+    "checkForm": "anonymous-token"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "data": [
+    {"id": 3135553, "readable": true, "title": "One More Time", "title_short": "One More Time", "title_version": "", "duration": 320, "rank": 900000, "explicit_lyrics": false, "md5_image": "2e018122cb56986277102d2041a592c8",
+     "artist": {"id": 27, "name": "Daft Punk", "type": "artist"},
+     "album": {"id": 302127, "title": "Discovery", "md5_image": "2e018122cb56986277102d2041a592c8", "type": "album"},
+     "type": "track"}
+  ],
+  "total": 812,
+  "next": "https://api.deezer.com/search/track?q=daft%20punk&index=25"
+}

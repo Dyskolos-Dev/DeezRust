@@ -1,0 +1,14 @@
+{
+  "error": [],
+  "results": {
+    "LYRICS_ID": "2780622",
+    "LYRICS_SYNC_JSON": [
+      {"lrc_timestamp": "[00:12.34]", "milliseconds": "12340", "duration": "2100", "line": "Work it"},
+      {"line": ""},
+      {"lrc_timestamp": "[00:15.00]", "milliseconds": 15000, "duration": 1900, "line": "Make it"}
+    ],
+    "LYRICS_TEXT": "Work it\nMake it",
+    "LYRICS_COPYRIGHTS": "Fixture Music Publishing",
+    "LYRICS_WRITERS": "Thomas Bangalter, Guy-Manuel de Homem-Christo"
+  }
+}

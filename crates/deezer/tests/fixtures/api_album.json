@@ -1,0 +1,30 @@
+{
+  "id": 302127,
+  "title": "Discovery",
+  "upc": "724384960650",
+  "link": "https://www.deezer.com/album/302127",
+  "cover": "https://api.deezer.com/album/302127/image",
+  "cover_small": "https://cdn-images.dzcdn.net/images/cover/2e018122cb56986277102d2041a592c8/56x56-000000-80-0-0.jpg",
+  "cover_medium": "https://cdn-images.dzcdn.net/images/cover/2e018122cb56986277102d2041a592c8/250x250-000000-80-0-0.jpg",
+  "md5_image": "2e018122cb56986277102d2041a592c8",
+  "genre_id": 113,
+  "label": "Parlophone (France)",
+  "nb_tracks": 14,
+  "duration": 3660,
+  "fans": 1234567,
+  "release_date": "2001-03-07",
+  "record_type": "album",
+  "available": true,
+  "explicit_lyrics": false,
+  "contributors": [
+    {"id": 27, "name": "Daft Punk", "link": "https://www.deezer.com/artist/27", "picture": "https://api.deezer.com/artist/27/image", "picture_small": "https://cdn-images.dzcdn.net/images/artist/f2bc007e9133c946ac3c3907ddc5d2ea/56x56-000000-80-0-0.jpg", "radio": true, "type": "artist", "role": "Main"}
+  ],
+  "artist": {"id": 27, "name": "Daft Punk", "picture_small": "https://cdn-images.dzcdn.net/images/artist/f2bc007e9133c946ac3c3907ddc5d2ea/56x56-000000-80-0-0.jpg", "type": "artist"},
+  "type": "album",
+  "tracks": {
+    "data": [
+      {"id": 3135553, "readable": true, "title": "One More Time", "title_short": "One More Time", "title_version": "", "link": "https://www.deezer.com/track/3135553", "duration": 320, "rank": 900000, "explicit_lyrics": false, "md5_image": "2e018122cb56986277102d2041a592c8", "artist": {"id": 27, "name": "Daft Punk", "type": "artist"}, "type": "track"},
+      {"id": 3135556, "readable": true, "title": "Harder, Better, Faster, Stronger (Live)", "title_short": "Harder, Better, Faster, Stronger", "title_version": "(Live)", "link": "https://www.deezer.com/track/3135556", "duration": 224, "rank": 950000, "explicit_lyrics": true, "md5_image": "2e018122cb56986277102d2041a592c8", "artist": {"id": 27, "name": "Daft Punk", "type": "artist"}, "type": "track"}
+    ]
+  }
+}
