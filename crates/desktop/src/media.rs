@@ -187,6 +187,15 @@ mod imp {
             let _ = self.controls.set_playback(MediaPlayback::Stopped);
         }
     }
+
+    impl Drop for MediaControls {
+        /// souvlaki leaves the controls on the window otherwise.
+        fn drop(&mut self) {
+            if let Err(e) = self.controls.detach() {
+                tracing::debug!("SMTC not detached: {e}");
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]

@@ -1,9 +1,9 @@
 //! A backend made of fake data, with a simulated player and download manager.
 use super::mock_data::{self, Catalog};
 use super::{
-    Backend, BackendError, BackendEvent, BackendResult, DownloadItem, DownloadState,
-    DownloadTarget, Fut, LibraryItem, PlayerCommand, PlayerEvent, RepeatMode, RgbaImage,
-    UpdateStatus,
+    Backend, BackendError, BackendEvent, BackendResult, DownloadAction, DownloadItem, DownloadKey,
+    DownloadState, DownloadTarget, Downloads, Fut, Hold, LibraryItem, OfflineLibrary,
+    PlayerCommand, PlayerEvent, RepeatMode, RgbaImage, SignedIn, UpdateStatus,
 };
 use dz_core::settings::UpdateChannel;
 use dz_core::{
@@ -11,7 +11,8 @@ use dz_core::{
     User, UserRef,
 };
 use iced::futures::stream::{self, BoxStream, StreamExt};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -40,11 +41,32 @@ struct State {
     volume: f32,
     shuffle: bool,
     repeat: RepeatMode,
-    downloads: Vec<DownloadItem>,
-    download_tracks: Vec<(u64, Vec<Track>)>,
-    next_download: u64,
-    offline: Vec<Track>,
+    downloads: Vec<MockDownload>,
+    downloads_paused: bool,
     concurrent: usize,
+    update: UpdateStatus,
+}
+
+/// A download and what it brings.
+struct MockDownload {
+    item: DownloadItem,
+    target: DownloadTarget,
+}
+
+impl MockDownload {
+    fn tracks(&self) -> &[Track] {
+        match &self.target {
+            DownloadTarget::Track(t) => std::slice::from_ref(t),
+            DownloadTarget::Album(a) => &a.tracks,
+            DownloadTarget::Playlist(p) => &p.tracks,
+        }
+    }
+
+    /// The tracks that are there, and those that are not.
+    fn split(&self) -> (&[Track], &[Track]) {
+        let tracks = self.tracks();
+        tracks.split_at((self.item.tracks_done as usize).min(tracks.len()))
+    }
 }
 
 impl Default for MockBackend {
@@ -73,10 +95,9 @@ impl MockBackend {
             shuffle: false,
             repeat: RepeatMode::Off,
             downloads: Vec::new(),
-            download_tracks: Vec::new(),
-            next_download: 1,
-            offline: Vec::new(),
+            downloads_paused: false,
             concurrent: 3,
+            update: UpdateStatus::Idle,
         };
         // A believable download history: two finished, one running, one waiting, one failed.
         let seeds = [
@@ -87,25 +108,19 @@ impl MockBackend {
             (DownloadTarget::Album(catalog.albums[7].clone()), -1.0),
         ];
         for (target, progress) in seeds {
-            let id = state.enqueue_download(target);
-            let item = state.downloads.iter_mut().find(|d| d.id == id).unwrap();
+            state.enqueue_download(target);
+            let item = &mut state.downloads[0].item;
             if progress >= 1.0 {
                 item.progress = 1.0;
                 item.tracks_done = item.tracks_total;
                 item.state = DownloadState::Done;
-                let tracks = state
-                    .download_tracks
-                    .iter()
-                    .find(|(d, _)| *d == id)
-                    .map(|(_, t)| t.clone())
-                    .unwrap_or_default();
-                state.offline.extend(tracks);
             } else if progress > 0.0 {
                 item.progress = progress;
                 item.tracks_done = (item.tracks_total as f32 * progress) as u32;
                 item.state = DownloadState::Downloading;
             } else if progress < 0.0 {
                 item.progress = 0.6;
+                item.tracks_done = (item.tracks_total as f32 * 0.6) as u32;
                 item.state = DownloadState::Failed("Connexion interrompue".into());
             }
         }
@@ -146,6 +161,13 @@ impl MockBackend {
             let _ = self.events.send(event);
         }
         result
+    }
+
+    fn set_update(&self, status: UpdateStatus) {
+        self.with_state(|s| {
+            s.update = status.clone();
+            ((), vec![BackendEvent::Update(status)])
+        });
     }
 
     fn change_playlist(&self, id: Id, change: impl FnOnce(&mut Playlist)) -> Fut<()> {
@@ -211,8 +233,26 @@ impl State {
         events.push(BackendEvent::Player(PlayerEvent::Volume(self.volume)));
         events.push(BackendEvent::Player(PlayerEvent::Shuffle(self.shuffle)));
         events.push(BackendEvent::Player(PlayerEvent::Repeat(self.repeat)));
-        events.push(BackendEvent::Downloads(self.downloads.clone()));
+        events.push(BackendEvent::Update(self.update.clone()));
+        events.push(self.downloads_event());
         events
+    }
+
+    fn downloads_event(&self) -> BackendEvent {
+        let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+        let there = self.downloads.iter().flat_map(|d| ids(d.split().0));
+        let active = self.downloads.iter().filter(|d| d.item.state.is_active());
+        let sizes = self.downloads.iter().map(|d| {
+            let part = f64::from(d.item.tracks_done) / f64::from(d.item.tracks_total.max(1));
+            (d.item.size_bytes as f64 * part) as u64
+        });
+        BackendEvent::Downloads(Downloads {
+            items: self.downloads.iter().map(|d| d.item.clone()).collect(),
+            hold: self.downloads_paused.then_some(Hold::User),
+            used_bytes: sizes.sum(),
+            tracks: Arc::new(there.collect::<HashSet<_>>()),
+            pending: Arc::new(active.flat_map(|d| ids(d.split().1)).collect()),
+        })
     }
 
     fn go_to(&mut self, index: Option<usize>) -> Vec<BackendEvent> {
@@ -333,53 +373,52 @@ impl State {
         }
     }
 
-    fn enqueue_download(&mut self, target: DownloadTarget) -> u64 {
-        let id = self.next_download;
-        self.next_download += 1;
-        let (title, subtitle, picture, tracks) = match target {
+    /// Puts a download first in the list; what is there already only starts again.
+    fn enqueue_download(&mut self, target: DownloadTarget) {
+        let names = |artists: &[dz_core::ArtistRef]| {
+            let names: Vec<_> = artists.iter().map(|a| a.name.as_str()).collect();
+            names.join(", ")
+        };
+        let (key, title, subtitle, picture) = match &target {
             DownloadTarget::Track(t) => (
+                DownloadKey::Track(t.id),
                 t.title.clone(),
                 t.artist_names(),
                 t.album.cover.clone(),
-                vec![t],
             ),
             DownloadTarget::Album(a) => (
+                DownloadKey::Album(a.id),
                 a.title.clone(),
-                a.artists
-                    .iter()
-                    .map(|a| a.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                names(&a.artists),
                 a.cover.clone(),
-                a.tracks,
             ),
             DownloadTarget::Playlist(p) => (
+                DownloadKey::Playlist(p.id),
                 p.title.clone(),
                 p.creator
                     .as_ref()
                     .map(|c| c.name.clone())
                     .unwrap_or_default(),
                 p.picture.clone(),
-                p.tracks,
             ),
         };
-        let size: u64 = tracks
-            .iter()
-            .map(|t| u64::from(t.duration_secs) * 40_000)
-            .sum();
-        self.downloads.push(DownloadItem {
-            id,
+        self.downloads.retain(|d| d.item.key != key);
+        let item = DownloadItem {
+            key,
             title,
             subtitle,
             picture,
-            tracks_total: tracks.len() as u32,
+            tracks_total: 0,
             tracks_done: 0,
             progress: 0.0,
-            size_bytes: size,
+            size_bytes: 0,
             state: DownloadState::Queued,
-        });
-        self.download_tracks.push((id, tracks));
-        id
+        };
+        let mut download = MockDownload { item, target };
+        let secs = download.tracks().iter().map(|t| u64::from(t.duration_secs));
+        download.item.size_bytes = secs.sum::<u64>() * 40_000;
+        download.item.tracks_total = download.tracks().len() as u32;
+        self.downloads.insert(0, download);
     }
 
     /// Advance the simulated clock.
@@ -396,10 +435,12 @@ impl State {
 
         let mut changed = false;
         let mut active = 0;
-        for item in &mut self.downloads {
-            if active >= self.concurrent {
+        // The oldest first.
+        for d in self.downloads.iter_mut().rev() {
+            if self.downloads_paused || active >= self.concurrent {
                 break;
             }
+            let item = &mut d.item;
             match item.state {
                 DownloadState::Queued => {
                     item.state = DownloadState::Downloading;
@@ -413,20 +454,26 @@ impl State {
                         (item.progress + elapsed.as_secs_f32() / (total * 1.5)).min(1.0);
                     item.tracks_done = (item.progress * total) as u32;
                     if item.progress >= 1.0 {
+                        item.tracks_done = item.tracks_total;
                         item.state = DownloadState::Done;
-                        if let Some((_, tracks)) =
-                            self.download_tracks.iter().find(|(id, _)| *id == item.id)
-                        {
-                            self.offline.extend(tracks.iter().cloned());
-                        }
                     }
                     changed = true;
                 }
                 _ => {}
             }
         }
+        if let UpdateStatus::Downloading { version, progress } = &mut self.update {
+            *progress += elapsed.as_secs_f32() / 4.0;
+            if *progress >= 1.0 {
+                self.update = UpdateStatus::Ready {
+                    version: version.clone(),
+                    notes: String::new(),
+                };
+            }
+            events.push(BackendEvent::Update(self.update.clone()));
+        }
         if changed {
-            events.push(BackendEvent::Downloads(self.downloads.clone()));
+            events.push(self.downloads_event());
         }
         events
     }
@@ -511,10 +558,13 @@ fn hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
 }
 
 impl Backend for MockBackend {
-    fn restore_session(&self) -> Fut<Option<User>> {
+    fn restore_session(&self) -> Fut<Option<SignedIn>> {
         let user = self
             .with_state(|s| (s.logged_in, Vec::new()))
-            .then(|| self.catalog.user.clone());
+            .then(|| SignedIn {
+                user: self.catalog.user.clone(),
+                offline: false,
+            });
         self.reply(Ok(user))
     }
 
@@ -767,8 +817,30 @@ impl Backend for MockBackend {
         })
     }
 
-    fn offline_tracks(&self) -> Fut<Vec<Track>> {
-        self.reply(Ok(self.with_state(|s| (s.offline.clone(), Vec::new()))))
+    fn offline_library(&self) -> Fut<OfflineLibrary> {
+        let library = self.with_state(|s| {
+            let mut library = OfflineLibrary::default();
+            let mut seen = HashSet::new();
+            for d in &s.downloads {
+                let there = d.split().0.to_vec();
+                let new = there.iter().filter(|t| seen.insert(t.id)).cloned();
+                library.tracks.extend(new);
+                match &d.target {
+                    _ if there.is_empty() => {}
+                    DownloadTarget::Track(_) => {}
+                    DownloadTarget::Album(a) => library.albums.push(Album {
+                        tracks: there,
+                        ..a.clone()
+                    }),
+                    DownloadTarget::Playlist(p) => library.playlists.push(Playlist {
+                        tracks: there,
+                        ..p.clone()
+                    }),
+                }
+            }
+            (library, Vec::new())
+        });
+        self.reply(Ok(library))
     }
 
     fn player(&self, command: PlayerCommand) -> Fut<()> {
@@ -783,27 +855,53 @@ impl Backend for MockBackend {
     fn download(&self, target: DownloadTarget) -> Fut<()> {
         self.with_state(|s| {
             s.enqueue_download(target);
-            ((), vec![BackendEvent::Downloads(s.downloads.clone())])
+            ((), vec![s.downloads_event()])
         });
         self.reply(Ok(()))
     }
 
-    fn cancel_download(&self, id: u64) -> Fut<()> {
+    fn change_download(&self, key: DownloadKey, action: DownloadAction) -> Fut<()> {
         self.with_state(|s| {
-            s.downloads.retain(|d| d.id != id);
-            s.download_tracks.retain(|(d, _)| *d != id);
-            ((), vec![BackendEvent::Downloads(s.downloads.clone())])
+            let found = s.downloads.iter_mut().find(|d| d.item.key == key);
+            let mut gone = action == DownloadAction::Remove;
+            if let Some(d) = found {
+                match action {
+                    DownloadAction::Pause => d.item.state = DownloadState::Paused,
+                    DownloadAction::Resume | DownloadAction::Sync => {
+                        d.item.state = DownloadState::Queued;
+                    }
+                    DownloadAction::Cancel => {
+                        d.item.state = DownloadState::Partial;
+                        gone = d.item.tracks_done == 0;
+                    }
+                    DownloadAction::Remove => {}
+                }
+            }
+            if gone {
+                s.downloads.retain(|d| d.item.key != key);
+            }
+            ((), vec![s.downloads_event()])
+        });
+        self.reply(Ok(()))
+    }
+
+    fn pause_downloads(&self, paused: bool) -> Fut<()> {
+        self.with_state(|s| {
+            s.downloads_paused = paused;
+            ((), vec![s.downloads_event()])
         });
         self.reply(Ok(()))
     }
 
     fn clear_offline_library(&self) -> Fut<()> {
         self.with_state(|s| {
-            s.offline.clear();
             s.downloads.clear();
-            s.download_tracks.clear();
-            ((), vec![BackendEvent::Downloads(Vec::new())])
+            ((), vec![s.downloads_event()])
         });
+        self.reply(Ok(()))
+    }
+
+    fn move_offline_library(&self, _folder: Option<PathBuf>) -> Fut<()> {
         self.reply(Ok(()))
     }
 
@@ -819,12 +917,34 @@ impl Backend for MockBackend {
                 },
             },
         };
+        self.set_update(status.clone());
         let latency = self.latency * 4;
         Box::pin(async move {
             tokio::time::sleep(latency).await;
             Ok(status)
         })
     }
+
+    fn download_update(&self) -> Fut<()> {
+        let update = self.with_state(|s| (s.update.clone(), Vec::new()));
+        if let UpdateStatus::Available { version, .. } = update {
+            let progress = 0.0;
+            self.set_update(UpdateStatus::Downloading { version, progress });
+        }
+        self.reply(Ok(()))
+    }
+
+    fn install_update(&self) -> Fut<()> {
+        self.with_state(|_| ((), vec![BackendEvent::Quit]));
+        self.reply(Ok(()))
+    }
+
+    fn skip_update(&self) -> Fut<()> {
+        self.set_update(UpdateStatus::UpToDate);
+        self.reply(Ok(()))
+    }
+
+    fn shutdown(&self) {}
 
     fn apply_settings(&self, settings: Settings) -> Fut<()> {
         self.english.store(

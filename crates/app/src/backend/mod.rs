@@ -5,7 +5,8 @@
 //! `iced::Task::perform` as is, and every live change (playback position, download
 //! progress…) arrives on the single [`Backend::events`] stream.
 //!
-//! [`deezer::DeezerBackend`] implements it on top of dz-deezer and dz-player;
+//! [`deezer::DeezerBackend`] implements it on top of dz-deezer, dz-player,
+//! dz-offline and dz-updater;
 //! [`mock::MockBackend`] with believable fake data, to work on the UI (`--mock`).
 pub mod deezer;
 pub mod mock;
@@ -18,8 +19,10 @@ use dz_core::{
 };
 use iced::futures::future::BoxFuture;
 use iced::futures::stream::BoxStream;
+use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// What a failure means for the UI, beyond its text.
@@ -133,18 +136,36 @@ pub enum PlayerEvent {
     Error(String),
 }
 
+/// What a download stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DownloadKey {
+    Track(Id),
+    Album(Id),
+    Playlist(Id),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum DownloadState {
     Queued,
     Downloading,
+    Paused,
     Done,
+    /// Some tracks are missing and nothing is going on (the rest was cancelled).
+    Partial,
     Failed(String),
+}
+
+impl DownloadState {
+    /// Downloading, or about to.
+    pub fn is_active(&self) -> bool {
+        matches!(self, DownloadState::Queued | DownloadState::Downloading)
+    }
 }
 
 /// One entry of the download manager (a track, an album or a playlist).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DownloadItem {
-    pub id: u64,
+    pub key: DownloadKey,
     pub title: String,
     pub subtitle: String,
     pub picture: Picture,
@@ -152,8 +173,77 @@ pub struct DownloadItem {
     pub tracks_done: u32,
     /// 0.0..=1.0
     pub progress: f32,
+    /// On disk.
     pub size_bytes: u64,
     pub state: DownloadState,
+}
+
+/// Why nothing downloads at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// The user paused everything.
+    User,
+    /// No network.
+    Offline,
+    /// The connection is metered, and the settings say not to use those.
+    Metered,
+}
+
+/// The downloads, done or not.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Downloads {
+    /// Most recent first.
+    pub items: Vec<DownloadItem>,
+    pub hold: Option<Hold>,
+    /// Space used on disk by the offline library.
+    pub used_bytes: u64,
+    /// Every track available offline.
+    pub tracks: Arc<HashSet<Id>>,
+    /// Every track waiting or being downloaded.
+    pub pending: Arc<HashSet<Id>>,
+}
+
+impl Downloads {
+    pub fn get(&self, key: DownloadKey) -> Option<&DownloadItem> {
+        self.items.iter().find(|d| d.key == key)
+    }
+
+    pub fn active(&self) -> usize {
+        self.items.iter().filter(|d| d.state.is_active()).count()
+    }
+}
+
+/// What can be done with a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadAction {
+    Pause,
+    /// Goes on with a paused, failed or incomplete download.
+    Resume,
+    /// Stops it; the tracks it already has stay.
+    Cancel,
+    /// Deletes it from the disk.
+    Remove,
+    /// Brings an album or a playlist up to date with Deezer.
+    Sync,
+}
+
+/// What can be listened to without network.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OfflineLibrary {
+    /// Most recent first.
+    pub tracks: Vec<Track>,
+    /// With the tracks available offline only.
+    pub albums: Vec<Album>,
+    pub playlists: Vec<Playlist>,
+}
+
+/// The account of a restored session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignedIn {
+    pub user: User,
+    /// Deezer cannot be reached: this is the account as it was last seen, and the session opens
+    /// by itself when the network is back ([`BackendEvent::Online`]).
+    pub offline: bool,
 }
 
 /// What can be downloaded for offline listening.
@@ -178,9 +268,10 @@ pub enum UpdateStatus {
         version: String,
         progress: f32,
     },
-    /// Downloaded, installed at next start.
+    /// Downloaded and checked.
     Ready {
         version: String,
+        notes: String,
     },
     Failed(String),
 }
@@ -198,8 +289,10 @@ pub enum LibraryItem {
 pub enum BackendEvent {
     Player(PlayerEvent),
     /// The whole download list, whenever it changes.
-    Downloads(Vec<DownloadItem>),
+    Downloads(Downloads),
     Update(UpdateStatus),
+    /// The installer of an update is running and needs the app to quit.
+    Quit,
     /// Deezer became reachable (true) or unreachable.
     Online(bool),
     /// The session is no longer valid: log in again. Says why.
@@ -221,7 +314,7 @@ pub struct RgbaImage {
 pub trait Backend: Send + Sync + 'static {
     // Session.
     /// The account of the saved session, if any.
-    fn restore_session(&self) -> Fut<Option<User>>;
+    fn restore_session(&self) -> Fut<Option<SignedIn>>;
     fn login_with_arl(&self, arl: String) -> Fut<User>;
     /// Opens Deezer's login page in a window of its own and waits for the user to log in there;
     /// `None` when they close it first.
@@ -260,8 +353,8 @@ pub trait Backend: Send + Sync + 'static {
     fn delete_playlist(&self, id: Id) -> Fut<()>;
     fn add_to_playlist(&self, id: Id, tracks: Vec<Track>) -> Fut<()>;
     fn remove_from_playlist(&self, id: Id, tracks: Vec<Track>) -> Fut<()>;
-    /// Tracks available offline.
-    fn offline_tracks(&self) -> Fut<Vec<Track>>;
+    /// What is available offline.
+    fn offline_library(&self) -> Fut<OfflineLibrary>;
 
     // Playback.
     fn player(&self, command: PlayerCommand) -> Fut<()>;
@@ -269,11 +362,24 @@ pub trait Backend: Send + Sync + 'static {
 
     // Downloads.
     fn download(&self, target: DownloadTarget) -> Fut<()>;
-    fn cancel_download(&self, id: u64) -> Fut<()>;
+    fn change_download(&self, key: DownloadKey, action: DownloadAction) -> Fut<()>;
+    /// Pauses every download, or lets them go on.
+    fn pause_downloads(&self, paused: bool) -> Fut<()>;
     fn clear_offline_library(&self) -> Fut<()>;
+    /// Moves the offline library to this folder (`None`: the default one).
+    fn move_offline_library(&self, folder: Option<PathBuf>) -> Fut<()>;
 
-    // Updates.
+    // Updates. Their progress comes as [`BackendEvent::Update`].
     fn check_update(&self, channel: UpdateChannel) -> Fut<UpdateStatus>;
+    /// Downloads the update on offer.
+    fn download_update(&self) -> Fut<()>;
+    /// Runs the installer of the downloaded update, which starts the app again afterwards.
+    fn install_update(&self) -> Fut<()>;
+    /// Never offers this version again.
+    fn skip_update(&self) -> Fut<()>;
+
+    /// The app quits: installs a downloaded update when the settings say so.
+    fn shutdown(&self);
 
     /// Settings changed in the UI: apply what concerns the backend (audio, Discord, system…).
     fn apply_settings(&self, settings: Settings) -> Fut<()>;

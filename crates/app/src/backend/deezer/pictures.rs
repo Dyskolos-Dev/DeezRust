@@ -25,20 +25,25 @@ impl Pictures {
         }
     }
 
-    /// The picture from the disk, or from Deezer (and then kept on disk).
-    pub async fn load(
+    fn path(&self, picture: &Picture, size: u32) -> Option<PathBuf> {
+        file_name(picture, size).map(|name| self.dir.join(name))
+    }
+
+    /// The picture from the disk, if it has been fetched before.
+    pub async fn cached(&self, picture: &Picture, size: u32) -> Option<RgbaImage> {
+        let path = self.path(picture, size)?;
+        // A damaged file is fetched again.
+        blocking(move || decode(&std::fs::read(path)?)).await.ok()
+    }
+
+    /// The picture from Deezer, then kept on disk.
+    pub async fn fetch(
         &self,
         session: &Session,
         picture: &Picture,
         size: u32,
     ) -> Result<RgbaImage, Error> {
-        let path = file_name(picture, size).map(|name| self.dir.join(name));
-        if let Some(path) = path.clone() {
-            // A damaged file is fetched again.
-            if let Ok(image) = blocking(move || decode(&std::fs::read(path)?)).await {
-                return Ok(image);
-            }
-        }
+        let path = self.path(picture, size);
         let _permit = self.downloads.acquire().await;
         let bytes = session.fetch_picture(picture, size).await?;
         Ok(blocking(move || {
@@ -61,7 +66,7 @@ impl Pictures {
     }
 }
 
-async fn blocking<T: Send + 'static>(
+pub async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     tokio::task::spawn_blocking(f)
@@ -82,14 +87,27 @@ fn file_name(picture: &Picture, size: u32) -> Option<String> {
 }
 
 fn decode(bytes: &[u8]) -> io::Result<RgbaImage> {
-    let image = image::load_from_memory(bytes)
-        .map_err(io::Error::other)?
-        .into_rgba8();
-    Ok(RgbaImage {
+    let image = image::load_from_memory(bytes).map_err(io::Error::other)?;
+    Ok(rgba(image))
+}
+
+/// Same, at most `size` pixels wide: the covers of downloads are kept in one large size.
+pub fn decode_at(bytes: &[u8], size: u32) -> io::Result<RgbaImage> {
+    let image = image::load_from_memory(bytes).map_err(io::Error::other)?;
+    Ok(rgba(if image.width() > size {
+        image.thumbnail(size, size)
+    } else {
+        image
+    }))
+}
+
+fn rgba(image: image::DynamicImage) -> RgbaImage {
+    let image = image.into_rgba8();
+    RgbaImage {
         width: image.width(),
         height: image.height(),
         pixels: image.into_raw(),
-    })
+    }
 }
 
 fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -150,6 +168,9 @@ mod tests {
         assert_eq!(image.pixels.len(), 8 * 8 * 4);
         assert!(image.pixels[0] > 150 && image.pixels[3] == 255);
         assert!(decode(b"not a picture").is_err());
+        let small = decode_at(&jpeg(), 4).unwrap();
+        assert_eq!((small.width, small.pixels.len()), (4, 4 * 4 * 4));
+        assert_eq!(decode_at(&jpeg(), 100).unwrap().width, 8);
     }
 
     #[test]

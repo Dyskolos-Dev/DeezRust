@@ -82,7 +82,6 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, playlist: &'a Playlist) -> Element<'
                         tracks: TrackSource::Playlist(playlist.id),
                         saved: (!own && !playlist.is_loved_tracks)
                             .then(|| app.is_saved(&Collection::Playlist(playlist.id))),
-                        download: true,
                         link: format!("https://www.deezer.com/playlist/{}", playlist.id),
                         more,
                     },

@@ -383,7 +383,9 @@ async fn settings_round_trip() {
         let before = app.settings.clone();
         send(&mut app, Message::Settings(change.clone())).await;
         assert_ne!(app.settings, before, "{change:?} changes nothing");
-        assert!(app.settings_dirty.is_some());
+        // A library that moved is on disk at once; the rest is saved a little later.
+        let moved = matches!(change, SettingsMsg::DownloadFolder(_));
+        assert!(app.settings_dirty.is_some() != moved);
     }
     let json = serde_json::to_string(&app.settings).unwrap();
     let reloaded: Settings = serde_json::from_str(&json).unwrap();
@@ -505,13 +507,17 @@ async fn favourites_toggle_both_ways() {
 #[tokio::test]
 async fn clearing_the_offline_library_asks_first() {
     let mut app = logged_in(Settings::default()).await;
-    assert!(app.downloads.iter().any(|d| d.state == DownloadState::Done));
+    assert!(app
+        .downloads
+        .items
+        .iter()
+        .any(|d| d.state == DownloadState::Done));
     send(&mut app, Message::ConfirmClearOffline(true)).await;
     assert!(app.confirm_clear);
-    assert!(!app.downloads.is_empty());
+    assert!(!app.downloads.items.is_empty());
     send(&mut app, Message::ClearOffline).await;
     sync(&mut app).await;
-    assert!(!app.confirm_clear && app.downloads.is_empty());
+    assert!(!app.confirm_clear && app.downloads.items.is_empty());
 }
 
 #[tokio::test]
@@ -713,7 +719,8 @@ async fn a_network_loss_shows_a_banner_and_failed_pages_come_back() {
         ..Settings::default()
     };
     let mut app = logged_in(settings).await;
-    let banner = app.i18n.t("offline.banner");
+    // Some music is downloaded: it says so.
+    let banner = app.i18n.t("offline.banner_downloads");
     assert!(simulate(&app).find(banner).is_err());
     send(&mut app, Message::Navigate(Route::Album(2_000))).await;
     let down = BackendError::with_kind(ErrorKind::Network, "down");
@@ -857,4 +864,145 @@ async fn episodes_play_from_their_podcast() {
         ),
         "{messages:?}"
     );
+}
+
+#[tokio::test]
+async fn without_network_the_app_starts_on_the_downloads() {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = new_app(settings);
+    let user = app.backend.restore_session().await.unwrap().unwrap().user;
+    let signed_in = |offline| {
+        let user = user.clone();
+        Message::SessionRestored(Ok(Some(SignedIn { user, offline })))
+    };
+    send(&mut app, signed_in(true)).await;
+    assert!(matches!(app.session, Session::LoggedIn(_)) && !app.online);
+    assert_eq!(app.history.current(), &Route::Downloaded);
+    let library = app.library.offline.get().expect("read without network");
+    assert!(!library.tracks.is_empty() && !library.albums.is_empty());
+    // Nothing was asked of Deezer.
+    assert!(app.library.favourites.get().is_none() && app.toasts.is_empty());
+
+    // Still no network at the next try: the user stays where they went.
+    send(&mut app, Message::Navigate(Route::Settings)).await;
+    send(&mut app, signed_in(true)).await;
+    assert_eq!(app.history.current(), &Route::Settings);
+
+    send(&mut app, Message::Backend(BackendEvent::Online(true))).await;
+    assert!(!app.account_pending);
+    assert!(app.library.favourites.get().is_some());
+    assert_eq!(app.history.current(), &Route::Settings);
+}
+
+#[tokio::test]
+async fn downloads_pause_resume_and_go() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Downloads)).await;
+    let running = app.downloads.items.iter();
+    let key = running
+        .clone()
+        .find(|d| d.state == DownloadState::Downloading)
+        .unwrap()
+        .key;
+    let state = |app: &App| app.downloads.get(key).map(|d| d.state.clone());
+    let change = |action| Message::ChangeDownload(key, action);
+    send(&mut app, change(DownloadAction::Pause)).await;
+    sync(&mut app).await;
+    assert_eq!(state(&app), Some(DownloadState::Paused));
+    send(&mut app, change(DownloadAction::Resume)).await;
+    sync(&mut app).await;
+    assert_eq!(state(&app), Some(DownloadState::Queued));
+    send(&mut app, change(DownloadAction::Remove)).await;
+    sync(&mut app).await;
+    assert_eq!(state(&app), None);
+
+    send(&mut app, Message::PauseDownloads(true)).await;
+    sync(&mut app).await;
+    let held = app.i18n.t("downloads.held_paused");
+    assert!(simulate(&app).find(held).is_ok());
+    send(&mut app, Message::PauseDownloads(false)).await;
+    sync(&mut app).await;
+    assert!(simulate(&app).find(held).is_err());
+}
+
+#[tokio::test]
+async fn an_update_is_offered_until_put_off_or_skipped() {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    let available = |version: &str| {
+        Message::Backend(BackendEvent::Update(UpdateStatus::Available {
+            version: version.into(),
+            notes: "## New\n- **Mini player**".into(),
+        }))
+    };
+    let shown = |app: &App, text: &str| simulate(app).find(text.to_owned()).is_ok();
+    send(&mut app, available("0.2.0")).await;
+    assert!(shown(&app, "Update 0.2.0 available"));
+    send(&mut app, Message::ShowUpdateNotes).await;
+    assert!(shown(&app, "New\n• Mini player"));
+    send(&mut app, Message::CloseDialog).await;
+    assert!(app.dialog.is_none());
+
+    send(&mut app, Message::DismissUpdate).await;
+    assert!(!shown(&app, "Update 0.2.0 available"));
+    // Found again by the next check, then another one comes out.
+    send(&mut app, available("0.2.0")).await;
+    assert!(!shown(&app, "Update 0.2.0 available"));
+    send(&mut app, available("0.3.0")).await;
+    assert!(shown(&app, "Update 0.3.0 available"));
+    send(&mut app, Message::SkipUpdate).await;
+    sync(&mut app).await;
+    assert!(app.update_offer().is_none());
+}
+
+#[tokio::test]
+async fn closing_hides_in_the_tray_only_when_it_can_come_back() {
+    let mut app = logged_in(Settings::default()).await;
+    let main = app.main_window.unwrap();
+    assert!(app.settings.system.close_to_tray);
+    app.tray = true;
+    let _hide = app.update(Message::CloseRequested(main));
+    assert!(app.main_hidden);
+    let _show = app.update(Message::Desktop(DesktopEvent::ShowWindow));
+    assert!(!app.main_hidden);
+
+    // No tray, or not wanted: closing quits.
+    app.tray = false;
+    let _quit = app.update(Message::CloseRequested(main));
+    assert!(!app.main_hidden);
+    app.tray = true;
+    app.settings.system.close_to_tray = false;
+    let _quit = app.update(Message::CloseRequested(main));
+    assert!(!app.main_hidden);
+}
+
+#[tokio::test]
+async fn media_keys_and_the_tray_drive_the_player() {
+    let mut app = logged_in(Settings::default()).await;
+    let mut press = async |event| {
+        send(&mut app, Message::Desktop(event)).await;
+        sync(&mut app).await;
+        app.playback.clone()
+    };
+    // Pausing what does not play changes nothing.
+    assert!(!press(DesktopEvent::Pause).await.playing);
+    assert!(press(DesktopEvent::Play).await.playing);
+    assert!(press(DesktopEvent::Play).await.playing);
+    assert!(!press(DesktopEvent::TogglePlayPause).await.playing);
+    assert_eq!(press(DesktopEvent::Next).await.index, Some(1));
+    let seek = DesktopEvent::SeekTo(Duration::from_secs(30));
+    assert_eq!(press(seek).await.position_ms, 30_000);
+    let back = DesktopEvent::SeekBy {
+        forward: false,
+        amount: Duration::from_secs(60),
+    };
+    assert_eq!(press(back).await.position_ms, 0);
+    let before = press(DesktopEvent::VolumeDown).await.volume;
+    assert!(press(DesktopEvent::VolumeUp).await.volume > before);
 }
