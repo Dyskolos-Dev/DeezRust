@@ -1,4 +1,5 @@
 //! The design system and the window layouts.
+pub mod dialog;
 pub mod mini;
 pub mod player_bar;
 pub mod shell;

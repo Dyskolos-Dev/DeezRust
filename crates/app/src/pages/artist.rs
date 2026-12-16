@@ -1,9 +1,9 @@
 //! Artist page: top tracks, discography, related artists, biography.
 use crate::app::{App, Collection, Ctx, Element, Message, TrackSource};
+use crate::pages::album::{actions, Actions};
 use crate::pages::inset;
 use crate::route::Route;
 use crate::ui::theme::{size, space, BOLD};
-use crate::ui::widgets::buttons::{fab, icon_button_tip};
 use crate::ui::widgets::carousel::section;
 use crate::ui::widgets::cover::{card, CardTarget};
 use crate::ui::widgets::format_count;
@@ -11,10 +11,10 @@ use crate::ui::widgets::header::{header, meta_line, Header};
 use crate::ui::widgets::icons::Icon;
 use crate::ui::widgets::track_row::{track_row, RowOptions};
 use dz_core::Artist;
-use iced::widget::{column, container, row, text, Column};
-use iced::Alignment;
+use dz_deezer::MixKind;
+use iced::widget::{column, container, text, Column};
 
-pub fn view<'a>(_app: &'a App, cx: &Ctx<'a>, artist: &'a Artist) -> Element<'a> {
+pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, artist: &'a Artist) -> Element<'a> {
     let mut parts = Vec::new();
     if let Some(fans) = artist.fans {
         parts.push(cx.i18n.tf("artist.fans", &[("n", &format_count(fans))]));
@@ -23,24 +23,22 @@ pub fn view<'a>(_app: &'a App, cx: &Ctx<'a>, artist: &'a Artist) -> Element<'a> 
         cx.i18n
             .count(artist.albums.len(), "count.releases_one", "count.releases"),
     );
-    let actions = row![
-        fab(
-            cx.pal,
-            false,
-            56.0,
-            Message::PlayCollection(Collection::Artist(artist.id), false)
-        ),
-        icon_button_tip(
-            cx,
-            Icon::Shuffle,
-            24.0,
-            false,
-            cx.t("action.shuffle"),
-            Some(Message::PlayCollection(Collection::Artist(artist.id), true)),
-        ),
-    ]
-    .spacing(space::L)
-    .align_y(Alignment::Center);
+    let artist_mix = Collection::Mix(MixKind::Artist(artist.id).id());
+    let actions = actions(
+        cx,
+        Actions {
+            collection: Collection::Artist(artist.id),
+            tracks: TrackSource::ArtistTop(artist.id),
+            saved: Some(app.is_saved(&Collection::Artist(artist.id))),
+            download: false,
+            link: format!("https://www.deezer.com/artist/{}", artist.id),
+            more: vec![(
+                Icon::Radio,
+                cx.t("menu.artist_mix"),
+                Message::PlayCollection(artist_mix, false),
+            )],
+        },
+    );
 
     let top = Column::with_children(artist.top_tracks.iter().take(5).enumerate().map(|(i, t)| {
         track_row(
@@ -132,7 +130,7 @@ pub fn view<'a>(_app: &'a App, cx: &Ctx<'a>, artist: &'a Artist) -> Element<'a> 
                 kind: cx.t("kind.artist").to_owned(),
                 title: artist.name.clone(),
                 meta: meta_line(cx, None, parts),
-                actions: actions.into(),
+                actions,
             },
         ),
         container(body).padding([space::S, space::XL]),

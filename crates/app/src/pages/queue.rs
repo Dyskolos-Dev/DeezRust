@@ -13,6 +13,9 @@ use dz_core::Track;
 use iced::widget::{button, column, container, row, scrollable, text, Column};
 use iced::{Alignment, Length};
 
+/// Tracks listed after the current one.
+const SHOWN: usize = 100;
+
 fn entry<'a>(cx: &Ctx<'a>, track: &'a Track, index: usize, current: bool) -> Element<'a> {
     let pal = cx.pal;
     let mut r = row![
@@ -107,8 +110,16 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                     .iter()
                     .enumerate()
                     .skip(start)
+                    .take(SHOWN)
                     .map(|(i, t)| entry(cx, t, i, false)),
             );
+            let more = (pb.queue.len() - start).saturating_sub(SHOWN);
+            if more > 0 {
+                let more = cx.i18n.tf("queue.more", &[("n", &more.to_string())]);
+                col = col.push(
+                    container(text(more).size(size::SMALL).color(cx.pal.faint)).padding(space::S),
+                );
+            }
         }
         scrollable(container(col).padding([0.0, space::S]))
             .direction(style::slim())

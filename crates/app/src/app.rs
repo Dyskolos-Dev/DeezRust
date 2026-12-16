@@ -4,20 +4,21 @@ mod update;
 
 pub use update::item_picture;
 
-use crate::backend::mock::MockBackend;
 use crate::backend::{
     BackendError, BackendEvent, BackendHandle, BackendResult, DownloadItem, DownloadTarget,
-    PlayerCommand, RepeatMode, RgbaImage, UpdateStatus,
+    ErrorKind, LibraryItem, PlayerCommand, RepeatMode, RgbaImage, UpdateStatus,
 };
 use crate::i18n::{I18n, Lang};
-use crate::images::{self, Images};
+use crate::images::{self, Detail, Images};
 use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
+use crate::ui::dialog::{Dialog, PlaylistMsg};
 use crate::ui::theme::{self, Pal};
 use crate::ui::{mini, shell};
 use dz_core::{
-    Album, Artist, Id, Lyrics, Playlist, Podcast, SearchResults, Section, Settings, Track, User,
+    Album, Artist, Id, Lyrics, Picture, Playlist, Podcast, SearchResults, Section, Settings, Track,
+    User,
 };
 use iced::{keyboard, system, theme::Mode, time, window, Color, Size, Subscription, Task, Theme};
 use std::collections::{HashMap, HashSet};
@@ -27,10 +28,8 @@ use std::time::{Duration, Instant};
 
 pub type Element<'a> = iced::Element<'a, Message>;
 
-/// Runs DeezRust on the mock backend.
-pub fn run() -> iced::Result {
-    let settings = Settings::load();
-    let backend = BackendHandle::new(MockBackend::default());
+/// Runs DeezRust until its main window closes.
+pub fn run(backend: BackendHandle, settings: Settings) -> iced::Result {
     iced::daemon(
         move || App::boot(backend.clone(), settings.clone(), true),
         App::update,
@@ -57,7 +56,7 @@ impl<T> Loadable<T> {
     pub fn from_result(result: BackendResult<T>) -> Self {
         match result {
             Ok(value) => Loadable::Loaded(value),
-            Err(e) => Loadable::Failed(e.0),
+            Err(e) => Loadable::Failed(e.text),
         }
     }
 
@@ -71,18 +70,48 @@ impl<T> Loadable<T> {
     pub fn is_loading(&self) -> bool {
         matches!(self, Loadable::Loading)
     }
+
+    pub fn is_failed(&self) -> bool {
+        matches!(self, Loadable::Failed(_))
+    }
+
+    /// Takes the result of a refresh; what is already shown stays when it failed, and the error
+    /// comes back to be told otherwise.
+    pub fn refresh(&mut self, result: BackendResult<T>) -> Option<BackendError> {
+        match (result, &*self) {
+            (Err(e), Loadable::Loaded(_)) => Some(e),
+            (result, _) => {
+                *self = Self::from_result(result);
+                None
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct LoginForm {
     pub arl: String,
+    /// The ARL is being tried.
     pub busy: bool,
+    /// The Deezer login window is open.
+    pub window: bool,
     pub error: Option<String>,
+}
+
+impl LoginForm {
+    pub fn failed(error: String) -> Self {
+        Self {
+            error: Some(error),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum Session {
     Restoring,
+    /// There is a saved session, but Deezer cannot be reached: says why, and tries again.
+    Unreachable(String),
     LoggedOut(LoginForm),
     LoggedIn(User),
 }
@@ -165,6 +194,7 @@ pub struct Library {
     pub albums: Loadable<Vec<Album>>,
     pub artists: Loadable<Vec<Artist>>,
     pub podcasts: Loadable<Vec<Podcast>>,
+    pub history: Loadable<Vec<Track>>,
     pub offline: Loadable<Vec<Track>>,
 }
 
@@ -176,6 +206,7 @@ impl Default for Library {
             albums: Loadable::Loading,
             artists: Loadable::Loading,
             podcasts: Loadable::Loading,
+            history: Loadable::Loading,
             offline: Loadable::Loading,
         }
     }
@@ -188,7 +219,10 @@ pub enum TrackSource {
     Album(Id),
     Playlist(Id),
     ArtistTop(Id),
+    /// The episodes of a podcast, as tracks.
+    Podcast(Id),
     Favourites,
+    History,
     Offline,
     Search,
     Queue,
@@ -216,6 +250,8 @@ pub enum Loaded {
     Albums(BackendResult<Vec<Album>>),
     Artists(BackendResult<Vec<Artist>>),
     Podcasts(BackendResult<Vec<Podcast>>),
+    History(BackendResult<Vec<Track>>),
+    Channel(String, BackendResult<Vec<Section>>),
     Offline(BackendResult<Vec<Track>>),
     Lyrics(Id, BackendResult<Option<Lyrics>>),
     Devices(BackendResult<Vec<String>>),
@@ -226,8 +262,10 @@ pub enum Loaded {
 pub enum LoginMsg {
     ArlChanged(String),
     SubmitArl,
-    /// "Se connecter avec Deezer": the embedded login window comes in a later task.
+    /// "Se connecter avec Deezer": opens the login window.
     WithDeezer,
+    /// The login window closed, with an account if the user logged in.
+    WindowDone(BackendResult<Option<User>>),
     Done(BackendResult<User>),
     Logout,
     LoggedOut(BackendResult<()>),
@@ -247,9 +285,13 @@ pub enum Message {
     // Backend.
     Backend(BackendEvent),
     SessionRestored(BackendResult<Option<User>>),
+    /// Deezer could not be reached at start: try again.
+    RetrySession,
     Login(LoginMsg),
     Loaded(Box<Loaded>),
-    Picture(String, BackendResult<Arc<RgbaImage>>),
+    /// An artwork came into view.
+    WantPicture(Picture, Detail),
+    Picture(images::Key, BackendResult<Arc<RgbaImage>>),
 
     // Navigation.
     /// The main area scrolled to this offset.
@@ -267,7 +309,14 @@ pub enum Message {
     Player(PlayerCommand),
     PlayFrom(TrackSource, usize),
     PlayCollection(Collection, bool),
-    CollectionLoaded(BackendResult<Vec<Track>>, bool),
+    CollectionLoaded {
+        tracks: BackendResult<Vec<Track>>,
+        shuffle: bool,
+        /// The endless mix they come from.
+        mix: Option<String>,
+    },
+    /// Adds a whole list to the queue.
+    EnqueueAll(TrackSource),
     SeekDrag(f32),
     SeekRelease,
     Volume(f32),
@@ -278,7 +327,13 @@ pub enum Message {
     // Library actions.
     ToggleFavourite(Track),
     FavouriteSaved(Track, bool, BackendResult<()>),
+    /// Adds an album, artist or playlist to the library, or takes it out.
+    ToggleSaved(Collection),
+    LibrarySaved(Box<LibraryItem>, bool, BackendResult<()>),
+    Playlist(PlaylistMsg),
     Download(DownloadTarget),
+    DownloadCollection(Collection),
+    DownloadQueued(BackendResult<()>),
     CancelDownload(u64),
     CopyLink(String),
     Done(BackendResult<()>),
@@ -317,17 +372,25 @@ pub struct App {
     pub main_window: Option<window::Id>,
     pub mini_window: Option<window::Id>,
     pub session: Session,
+    /// The saved session is being tried.
+    pub restoring: bool,
+    /// Deezer can be reached.
+    pub online: bool,
     pub history: History,
-    /// The page is scrolled down: the top bar gets a background.
-    pub scrolled: bool,
+    /// How far down the page is scrolled.
+    pub scroll: f32,
+    pub dialog: Option<Dialog>,
     pub home: Loadable<Vec<Section>>,
     pub explore: Loadable<Vec<Section>>,
     pub albums: HashMap<Id, Loadable<Album>>,
     pub artists: HashMap<Id, Loadable<Artist>>,
     pub playlists: HashMap<Id, Loadable<Playlist>>,
     pub podcasts: HashMap<Id, Loadable<Podcast>>,
+    pub channels: HashMap<String, Loadable<Vec<Section>>>,
     pub library: Library,
     pub favourite_ids: HashSet<Id>,
+    /// The user's own playlists: those that can be changed.
+    pub own_playlists: HashSet<Id>,
     pub search: SearchState,
     pub playback: Playback,
     pub panel: Option<Panel>,
@@ -357,6 +420,9 @@ pub struct Ctx<'a> {
     pub animations: bool,
     pub phase: f32,
     pub favourites: &'a HashSet<Id>,
+    pub own_playlists: &'a HashSet<Id>,
+    /// How far down the page is scrolled: long lists only build what is near.
+    pub scroll: f32,
     pub current: Option<Id>,
     pub playing: bool,
 }
@@ -366,6 +432,15 @@ impl<'a> Ctx<'a> {
         self.i18n.t(key)
     }
 }
+
+/// What [`App::page_is`] looks for.
+#[derive(Clone, Copy)]
+enum Status {
+    Loading,
+    Failed,
+}
+
+const RETRY_SESSION: Duration = Duration::from_secs(5);
 
 pub const MAIN_SCROLL: &str = "main-scroll";
 pub const LYRICS_SCROLL: &str = "lyrics-scroll";
@@ -386,16 +461,21 @@ impl App {
             main_window: None,
             mini_window: None,
             session: Session::Restoring,
+            restoring: true,
+            online: true,
             history: History::default(),
-            scrolled: false,
+            scroll: 0.0,
+            dialog: None,
             home: Loadable::Loading,
             explore: Loadable::Loading,
             albums: HashMap::new(),
             artists: HashMap::new(),
             playlists: HashMap::new(),
             podcasts: HashMap::new(),
+            channels: HashMap::new(),
             library: Library::default(),
             favourite_ids: HashSet::new(),
+            own_playlists: HashSet::new(),
             search: SearchState::default(),
             playback: Playback::new(volume),
             panel: None,
@@ -492,6 +572,8 @@ impl App {
             animations: self.settings.appearance.animations,
             phase: self.phase,
             favourites: &self.favourite_ids,
+            own_playlists: &self.own_playlists,
+            scroll: self.scroll,
             current: self.playback.track.as_ref().map(|t| t.id),
             playing: self.playback.playing,
         }
@@ -518,21 +600,37 @@ impl App {
         if !self.settings.appearance.animations {
             return false;
         }
-        let page_loading = match self.history.current() {
-            Route::Home => self.home.is_loading(),
-            Route::Explore => self.explore.is_loading(),
-            Route::Album(id) => self.albums.get(id).is_none_or(Loadable::is_loading),
-            Route::Artist(id) => self.artists.get(id).is_none_or(Loadable::is_loading),
-            Route::Playlist(id) => self.playlists.get(id).is_none_or(Loadable::is_loading),
-            Route::Podcast(id) => self.podcasts.get(id).is_none_or(Loadable::is_loading),
-            Route::Search => self
-                .search
-                .results
-                .as_ref()
-                .is_some_and(Loadable::is_loading),
-            _ => false,
-        };
-        page_loading || self.playback.playing
+        self.page_is(Status::Loading) || self.playback.playing
+    }
+
+    fn page_is(&self, status: Status) -> bool {
+        fn is<T>(data: Option<&Loadable<T>>, status: Status) -> bool {
+            match status {
+                Status::Loading => data.is_none_or(Loadable::is_loading),
+                Status::Failed => data.is_some_and(Loadable::is_failed),
+            }
+        }
+        let library = &self.library;
+        match self.history.current() {
+            Route::Home => is(Some(&self.home), status),
+            Route::Explore => is(Some(&self.explore), status),
+            Route::Album(id) => is(self.albums.get(id), status),
+            Route::Artist(id) => is(self.artists.get(id), status),
+            Route::Playlist(id) => is(self.playlists.get(id), status),
+            Route::Podcast(id) => is(self.podcasts.get(id), status),
+            Route::Channel { target, .. } => is(self.channels.get(target), status),
+            Route::Search => {
+                self.search.results.is_some() && is(self.search.results.as_ref(), status)
+            }
+            Route::Favourites => is(Some(&library.favourites), status),
+            Route::Playlists => is(Some(&library.playlists), status),
+            Route::Albums => is(Some(&library.albums), status),
+            Route::Artists => is(Some(&library.artists), status),
+            Route::Podcasts => is(Some(&library.podcasts), status),
+            Route::History => is(Some(&library.history), status),
+            Route::Downloaded => is(Some(&library.offline), status),
+            Route::Downloads | Route::Settings => false,
+        }
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
@@ -552,15 +650,21 @@ impl App {
         if let Some(every) = tick {
             subs.push(time::every(every).map(Message::Tick));
         }
+        if matches!(self.session, Session::Unreachable(_)) {
+            subs.push(time::every(RETRY_SESSION).map(|_| Message::RetrySession));
+        }
         Subscription::batch(subs)
     }
 
     pub fn toast(&mut self, kind: ToastKind, text: impl Into<String>) {
+        let text = text.into();
+        // Several calls often fail for the same reason: say it once.
+        self.toasts.retain(|t| t.text != text);
         self.next_toast += 1;
         self.toasts.push(Toast {
             id: self.next_toast,
             kind,
-            text: text.into(),
+            text,
             born: Instant::now(),
         });
         if self.toasts.len() > 4 {
@@ -569,7 +673,10 @@ impl App {
     }
 
     pub fn error(&mut self, error: BackendError) {
-        self.toast(ToastKind::Error, error.0);
+        // The login screen tells the rest.
+        if error.kind != ErrorKind::SignedOut {
+            self.toast(ToastKind::Error, error.text);
+        }
     }
 }
 

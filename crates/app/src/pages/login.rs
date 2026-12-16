@@ -41,8 +41,12 @@ pub fn view<'a>(cx: &Ctx<'a>, form: &'a LoginForm) -> Element<'a> {
             pal,
             true,
             Icon::LogIn,
-            cx.t("login.with_deezer"),
-            Some(Message::Login(LoginMsg::WithDeezer)),
+            if form.window {
+                cx.t("login.window_open")
+            } else {
+                cx.t("login.with_deezer")
+            },
+            (!form.window).then_some(Message::Login(LoginMsg::WithDeezer)),
         ),
         or,
         column![

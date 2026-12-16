@@ -1,7 +1,8 @@
 //! Track rows: number or cover, title and artists, album, ♥, duration and a ⋯ menu.
-use crate::app::{Ctx, Element, Message, TrackSource};
+use crate::app::{Collection, Ctx, Element, Message, TrackSource};
 use crate::backend::{DownloadTarget, PlayerCommand};
 use crate::route::Route;
+use crate::ui::dialog::PlaylistMsg;
 use crate::ui::style;
 use crate::ui::theme::{layout, radius, size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::{artist_links, heart, link};
@@ -10,6 +11,7 @@ use crate::ui::widgets::cover::art;
 use crate::ui::widgets::format_time;
 use crate::ui::widgets::icons::{icon, solid, Icon, Solid};
 use dz_core::Track;
+use dz_deezer::MixKind;
 use iced::widget::{button, column, container, hover, row, text};
 use iced::{Alignment, Length};
 
@@ -30,8 +32,8 @@ pub fn playing_bars<'a>(cx: &Ctx<'a>) -> Element<'a> {
     icon(glyph, 16.0).color(cx.pal.accent).into()
 }
 
-/// The menu of a track (right click or ⋯).
-pub fn track_menu<'a>(cx: &Ctx<'a>, track: &Track) -> Element<'a> {
+/// The menu of a track (right click or ⋯) shown in `source`.
+pub fn track_menu<'a>(cx: &Ctx<'a>, track: &Track, source: &TrackSource) -> Element<'a> {
     let favourite = cx.favourites.contains(&track.id);
     let mut items = vec![
         context_menu::item(
@@ -58,6 +60,18 @@ pub fn track_menu<'a>(cx: &Ctx<'a>, track: &Track) -> Element<'a> {
         ),
         context_menu::item(
             cx,
+            Icon::ListPlus,
+            cx.t("menu.add_to_playlist"),
+            Message::Playlist(PlaylistMsg::Pick(vec![track.clone()])),
+        ),
+        context_menu::item(
+            cx,
+            Icon::Radio,
+            cx.t("menu.track_mix"),
+            Message::PlayCollection(Collection::Mix(MixKind::Track(track.id).id()), false),
+        ),
+        context_menu::item(
+            cx,
             Icon::Download,
             cx.t("menu.download"),
             Message::Download(DownloadTarget::Track(track.clone())),
@@ -69,6 +83,16 @@ pub fn track_menu<'a>(cx: &Ctx<'a>, track: &Track) -> Element<'a> {
             Message::Navigate(Route::Album(track.album.id)),
         ),
     ];
+    if let TrackSource::Playlist(id) = source {
+        if cx.own_playlists.contains(id) {
+            items.push(context_menu::item(
+                cx,
+                Icon::ListMinus,
+                cx.t("menu.remove_from_playlist"),
+                Message::Playlist(PlaylistMsg::Remove(*id, Box::new(track.clone()))),
+            ));
+        }
+    }
     if let Some(artist) = track.artists.first() {
         items.push(context_menu::item(
             cx,
@@ -83,7 +107,7 @@ pub fn track_menu<'a>(cx: &Ctx<'a>, track: &Track) -> Element<'a> {
         cx.t("menu.copy_link"),
         Message::CopyLink(format!("https://www.deezer.com/track/{}", track.id)),
     ));
-    context_menu::panel(cx, None, items, 236.0)
+    context_menu::panel(cx, None, items, 270.0)
 }
 
 pub fn track_row<'a>(
@@ -96,7 +120,8 @@ pub fn track_row<'a>(
     let pal = cx.pal;
     let c = *cx;
     let is_current = cx.current == Some(track.id);
-    let play = Message::PlayFrom(source, index);
+    let play = Message::PlayFrom(source.clone(), index);
+    let menu_source = source.clone();
     let compact = cx.compact;
 
     let number: Element<'a> = if is_current {
@@ -194,7 +219,7 @@ pub fn track_row<'a>(
         )
         .push(dropdown(
             container(icon(Icon::Ellipsis, 18.0).color(pal.muted)).center(32),
-            move || track_menu(&c, track),
+            move || track_menu(&c, track, &menu_source),
         ));
 
     let height = if compact {
@@ -208,7 +233,7 @@ pub fn track_row<'a>(
         .padding([0.0, space::M])
         .style(style::row(pal, is_current))
         .on_press(play);
-    context_menu(row_button, move || track_menu(&c, track)).into()
+    context_menu(row_button, move || track_menu(&c, track, &source)).into()
 }
 
 /// Column titles above a track list.
@@ -241,7 +266,24 @@ pub fn list_header<'a>(cx: &Ctx<'a>, show_album: bool, show_cover: bool) -> Elem
     .into()
 }
 
-/// A full track list with its header.
+/// Rows built at once beyond what may be in view, and the step by which they change.
+const STEP: usize = 10;
+/// The most that comes above a list on its page, and the tallest window.
+const ABOVE: f32 = 900.0;
+const WINDOW: f32 = 2_400.0;
+
+/// Which of `count` rows, `pitch` pixels apart, may be in view at this scroll offset. The exact
+/// place of the list on the page is not known: this is generous on both sides.
+fn rows_in_reach(count: usize, pitch: f32, scroll: f32) -> std::ops::Range<usize> {
+    let fit = ((ABOVE + WINDOW) / pitch) as usize + 2 * STEP;
+    let first = ((scroll - ABOVE).max(0.0) / pitch) as usize / STEP * STEP;
+    // Scrolled past the end (a shorter list took the place of a long one).
+    let first = first.min(count.saturating_sub(fit));
+    first..count.min(first + fit)
+}
+
+/// A full track list with its header. Only the rows near the view are built, so that lists of
+/// thousands stay smooth.
 pub fn track_list<'a>(
     cx: &Ctx<'a>,
     tracks: &'a [Track],
@@ -249,7 +291,20 @@ pub fn track_list<'a>(
     show_album: bool,
     show_cover: bool,
 ) -> Element<'a> {
-    let rows = tracks.iter().enumerate().map(|(i, t)| {
+    let height = if cx.compact {
+        layout::ROW_COMPACT
+    } else {
+        layout::ROW
+    };
+    let pitch = height + space::XXS;
+    let reach = rows_in_reach(tracks.len(), pitch, cx.scroll);
+    let blank = |rows: usize| {
+        (rows > 0).then(|| iced::widget::space().height(rows as f32 * pitch - space::XXS))
+    };
+    let (before, after) = (blank(reach.start), blank(tracks.len() - reach.end));
+    let first = reach.start;
+    let rows = tracks[reach].iter().enumerate().map(|(i, t)| {
+        let i = first + i;
         track_row(
             cx,
             t,
@@ -264,8 +319,31 @@ pub fn track_list<'a>(
     });
     column![
         list_header(cx, show_album, show_cover),
-        column(rows).spacing(space::XXS)
+        column![before].extend(rows).push(after).spacing(space::XXS)
     ]
     .spacing(space::XS)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_in_view_is_built_and_few_others() {
+        let pitch = layout::ROW + space::XXS;
+        let count = 5_000;
+        assert_eq!(rows_in_reach(20, pitch, 0.0), 0..20);
+        for above in [0.0, 420.0, ABOVE] {
+            for scroll in [0.0, 333.0, 10_000.0, 150_000.0, count as f32 * pitch] {
+                let reach = rows_in_reach(count, pitch, scroll);
+                assert!(reach.len() < 100, "{}", reach.len());
+                let at = |y: f32| ((y - above).max(0.0) / pitch) as usize;
+                assert!(reach.start <= at(scroll));
+                assert!(reach.end >= at(scroll + 1_400.0).min(count));
+            }
+        }
+        // A stale offset still shows the end of a shorter list.
+        assert_eq!(rows_in_reach(150, pitch, 100_000.0).end, 150);
+    }
 }

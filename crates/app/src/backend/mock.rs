@@ -2,12 +2,13 @@
 use super::mock_data::{self, Catalog};
 use super::{
     Backend, BackendError, BackendEvent, BackendResult, DownloadItem, DownloadState,
-    DownloadTarget, Fut, PlayerCommand, PlayerEvent, RepeatMode, RgbaImage, UpdateStatus,
+    DownloadTarget, Fut, LibraryItem, PlayerCommand, PlayerEvent, RepeatMode, RgbaImage,
+    UpdateStatus,
 };
 use dz_core::settings::UpdateChannel;
 use dz_core::{
     Album, Artist, Id, Lyrics, Picture, Playlist, Podcast, SearchResults, Section, Settings, Track,
-    User,
+    User, UserRef,
 };
 use iced::futures::stream::{self, BoxStream, StreamExt};
 use std::collections::VecDeque;
@@ -28,6 +29,10 @@ pub struct MockBackend {
 struct State {
     logged_in: bool,
     favourites: Vec<Track>,
+    playlists: Vec<Playlist>,
+    albums: Vec<Album>,
+    artists: Vec<Artist>,
+    history: Vec<Track>,
     queue: Vec<Track>,
     index: Option<usize>,
     playing: bool,
@@ -56,6 +61,10 @@ impl MockBackend {
         let mut state = State {
             logged_in: true,
             favourites,
+            playlists: catalog.playlists.clone(),
+            albums: catalog.albums.iter().step_by(2).cloned().collect(),
+            artists: catalog.artists.clone(),
+            history: catalog.sample(7, 40),
             queue,
             index: Some(0),
             playing: false,
@@ -114,7 +123,7 @@ impl MockBackend {
     }
 
     fn msg(&self, fr: &str, en: &str) -> BackendError {
-        BackendError(if self.english() { en } else { fr }.to_owned())
+        BackendError::new(if self.english() { en } else { fr })
     }
 
     fn reply<T: Send + 'static>(&self, value: BackendResult<T>) -> Fut<T> {
@@ -137,6 +146,17 @@ impl MockBackend {
             let _ = self.events.send(event);
         }
         result
+    }
+
+    fn change_playlist(&self, id: Id, change: impl FnOnce(&mut Playlist)) -> Fut<()> {
+        let found = self.with_state(|s| {
+            let found = s.playlists.iter_mut().find(|p| p.id == id).map(|p| {
+                change(p);
+                p.track_count = p.tracks.len() as u32;
+            });
+            (found, Vec::new())
+        });
+        self.reply(found.ok_or_else(|| self.msg("Playlist introuvable", "Playlist not found")))
     }
 
     fn find<T: Clone + Send + 'static>(
@@ -231,7 +251,7 @@ impl State {
 
     fn apply(&mut self, command: PlayerCommand) -> Vec<BackendEvent> {
         match command {
-            PlayerCommand::Play { tracks, start } => {
+            PlayerCommand::Play { tracks, start, .. } => {
                 self.queue = tracks;
                 self.playing = !self.queue.is_empty();
                 let start = (start < self.queue.len()).then_some(start);
@@ -513,6 +533,14 @@ impl Backend for MockBackend {
         self.reply(Ok(self.catalog.user.clone()))
     }
 
+    fn login_with_browser(&self) -> Fut<Option<User>> {
+        self.with_state(|s| {
+            s.logged_in = true;
+            ((), Vec::new())
+        });
+        self.reply(Ok(Some(self.catalog.user.clone())))
+    }
+
     fn logout(&self) -> Fut<()> {
         self.with_state(|s| {
             s.logged_in = false;
@@ -528,6 +556,12 @@ impl Backend for MockBackend {
 
     fn explore(&self) -> Fut<Vec<Section>> {
         self.reply(Ok(self.catalog.sections(true, self.english())))
+    }
+
+    fn page(&self, _target: String) -> Fut<Vec<Section>> {
+        let mut sections = self.catalog.sections(false, self.english());
+        sections.retain(|s| s.items.len() > 4);
+        self.reply(Ok(sections))
     }
 
     fn search(&self, query: String) -> Fut<SearchResults> {
@@ -605,8 +639,9 @@ impl Backend for MockBackend {
             loved.track_count = loved.tracks.len() as u32;
             return self.reply(Ok(loved));
         }
+        let playlists = self.with_state(|s| (s.playlists.clone(), Vec::new()));
         self.find(
-            &self.catalog.playlists,
+            &playlists,
             |p| p.id == id,
             ("Playlist introuvable", "Playlist not found"),
         )
@@ -649,19 +684,87 @@ impl Backend for MockBackend {
     }
 
     fn library_playlists(&self) -> Fut<Vec<Playlist>> {
-        self.reply(Ok(self.catalog.playlists.clone()))
+        self.reply(Ok(self.with_state(|s| (s.playlists.clone(), Vec::new()))))
     }
 
     fn library_albums(&self) -> Fut<Vec<Album>> {
-        self.reply(Ok(self.catalog.albums.iter().step_by(2).cloned().collect()))
+        self.reply(Ok(self.with_state(|s| (s.albums.clone(), Vec::new()))))
     }
 
     fn library_artists(&self) -> Fut<Vec<Artist>> {
-        self.reply(Ok(self.catalog.artists.clone()))
+        self.reply(Ok(self.with_state(|s| (s.artists.clone(), Vec::new()))))
     }
 
     fn library_podcasts(&self) -> Fut<Vec<Podcast>> {
         self.reply(Ok(self.catalog.podcasts.iter().take(2).cloned().collect()))
+    }
+
+    fn history(&self) -> Fut<Vec<Track>> {
+        self.reply(Ok(self.with_state(|s| (s.history.clone(), Vec::new()))))
+    }
+
+    fn set_saved(&self, item: LibraryItem, saved: bool) -> Fut<()> {
+        fn set<T>(list: &mut Vec<T>, item: T, saved: bool, id: impl Fn(&T) -> Id) {
+            list.retain(|x| id(x) != id(&item));
+            if saved {
+                list.insert(0, item);
+            }
+        }
+        self.with_state(|s| {
+            match item {
+                LibraryItem::Album(a) => set(&mut s.albums, a, saved, |a| a.id),
+                LibraryItem::Artist(a) => set(&mut s.artists, a, saved, |a| a.id),
+                LibraryItem::Playlist(p) => set(&mut s.playlists, p, saved, |p| p.id),
+            }
+            ((), Vec::new())
+        });
+        self.reply(Ok(()))
+    }
+
+    fn create_playlist(&self, title: String, tracks: Vec<Track>) -> Fut<Id> {
+        let user = &self.catalog.user;
+        let creator = UserRef {
+            id: user.id,
+            name: user.name.clone(),
+            picture: user.picture.clone(),
+        };
+        let id = self.with_state(|s| {
+            let id = 1 + s.playlists.iter().map(|p| p.id).max().unwrap_or(3_000);
+            let playlist = Playlist {
+                id,
+                title,
+                picture: mock_data::picture("playlist", id),
+                creator: Some(creator),
+                track_count: tracks.len() as u32,
+                tracks,
+                ..Playlist::default()
+            };
+            s.playlists.insert(0, playlist);
+            (id, Vec::new())
+        });
+        self.reply(Ok(id))
+    }
+
+    fn rename_playlist(&self, id: Id, title: String) -> Fut<()> {
+        self.change_playlist(id, |p| p.title = title)
+    }
+
+    fn delete_playlist(&self, id: Id) -> Fut<()> {
+        self.with_state(|s| {
+            s.playlists.retain(|p| p.id != id);
+            ((), Vec::new())
+        });
+        self.reply(Ok(()))
+    }
+
+    fn add_to_playlist(&self, id: Id, tracks: Vec<Track>) -> Fut<()> {
+        self.change_playlist(id, |p| p.tracks.extend(tracks))
+    }
+
+    fn remove_from_playlist(&self, id: Id, tracks: Vec<Track>) -> Fut<()> {
+        self.change_playlist(id, |p| {
+            p.tracks.retain(|t| !tracks.iter().any(|r| r.id == t.id));
+        })
     }
 
     fn offline_tracks(&self) -> Fut<Vec<Track>> {
@@ -812,6 +915,7 @@ mod tests {
         b.player(PlayerCommand::Play {
             tracks: tracks.clone(),
             start: 2,
+            mix: None,
         })
         .await
         .unwrap();

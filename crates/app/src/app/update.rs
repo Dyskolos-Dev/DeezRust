@@ -1,11 +1,12 @@
 //! How each [`Message`] changes the [`App`].
 use super::*;
-use crate::backend::PlayerEvent;
+use crate::backend::{episode_track, PlayerEvent};
 use crate::pages::settings;
-use dz_core::{Item, Picture};
+use dz_core::Item;
 use iced::keyboard::key::Named;
 use iced::keyboard::Key;
 use iced::widget::operation;
+use std::borrow::Cow;
 
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 const SAVE_DELAY: Duration = Duration::from_millis(600);
@@ -50,32 +51,40 @@ impl App {
             Message::ToggleMini => self.toggle_mini(),
 
             Message::Backend(event) => self.on_backend(event),
-            Message::SessionRestored(result) => match result {
-                Ok(Some(user)) => self.logged_in(user),
-                Ok(None) => {
-                    self.session = Session::LoggedOut(LoginForm::default());
-                    Task::none()
+            Message::SessionRestored(result) => {
+                self.restoring = false;
+                match result {
+                    Ok(Some(user)) => return self.logged_in(user),
+                    Ok(None) => self.session = Session::LoggedOut(LoginForm::default()),
+                    Err(e) if e.kind == ErrorKind::Network => {
+                        self.session = Session::Unreachable(e.text);
+                    }
+                    Err(e) => self.session = Session::LoggedOut(LoginForm::failed(e.text)),
                 }
-                Err(e) => {
-                    self.session = Session::LoggedOut(LoginForm {
-                        error: Some(e.0),
-                        ..LoginForm::default()
-                    });
-                    Task::none()
+                Task::none()
+            }
+            Message::RetrySession => {
+                if self.restoring || !matches!(self.session, Session::Unreachable(_)) {
+                    return Task::none();
                 }
-            },
+                self.restoring = true;
+                Task::perform(self.backend.restore_session(), Message::SessionRestored)
+            }
             Message::Login(msg) => self.on_login(msg),
             Message::Loaded(l) => self.on_loaded(*l),
+            Message::WantPicture(picture, detail) => {
+                self.images.want(&self.backend, &picture, detail)
+            }
             Message::Picture(key, result) => {
                 match result {
-                    Ok(image) => self.images.insert(key, &image),
-                    Err(_) => self.images.forget(&key),
+                    Ok(image) => self.images.insert(key, image),
+                    Err(_) => self.images.failed(&key),
                 }
                 Task::none()
             }
 
             Message::Scrolled(y) => {
-                self.scrolled = y > 12.0;
+                self.scroll = y;
                 Task::none()
             }
             Message::Navigate(route) => {
@@ -144,13 +153,21 @@ impl App {
                 }
                 match self.source_tracks(&source) {
                     Some(tracks) => {
-                        let tracks = tracks.to_vec();
-                        self.player(PlayerCommand::Play { tracks, start })
+                        let tracks = tracks.into_owned();
+                        self.player(PlayerCommand::Play {
+                            tracks,
+                            start,
+                            mix: None,
+                        })
                     }
                     None => Task::none(),
                 }
             }
             Message::PlayCollection(collection, shuffle) => {
+                let mix = match &collection {
+                    Collection::Mix(id) => Some(id.clone()),
+                    _ => None,
+                };
                 let future = match collection {
                     Collection::Album(id) => {
                         let f = self.backend.album(id);
@@ -167,21 +184,44 @@ impl App {
                     }
                     Collection::Mix(id) => self.backend.mix(id),
                 };
-                Task::perform(future, move |r| Message::CollectionLoaded(r, shuffle))
+                Task::perform(future, move |tracks| Message::CollectionLoaded {
+                    tracks,
+                    shuffle,
+                    mix: mix.clone(),
+                })
             }
-            Message::CollectionLoaded(result, shuffle) => match result {
+            Message::CollectionLoaded {
+                tracks,
+                shuffle,
+                mix,
+            } => match tracks {
                 Ok(tracks) if !tracks.is_empty() => {
-                    let shuffle_task = self.player(PlayerCommand::SetShuffle(shuffle));
+                    // Shuffling keeps the first track first: draw it too.
+                    let start = if shuffle {
+                        random_below(tracks.len())
+                    } else {
+                        0
+                    };
                     Task::batch([
-                        shuffle_task,
-                        self.player(PlayerCommand::Play { tracks, start: 0 }),
+                        self.player(PlayerCommand::SetShuffle(shuffle)),
+                        self.player(PlayerCommand::Play { tracks, start, mix }),
                     ])
                 }
-                Ok(_) => Task::none(),
+                Ok(_) => {
+                    self.toast(ToastKind::Info, self.i18n.t("toast.nothing_to_play"));
+                    Task::none()
+                }
                 Err(e) => {
                     self.error(e);
                     Task::none()
                 }
+            },
+            Message::EnqueueAll(source) => match self.source_tracks(&source) {
+                Some(tracks) => {
+                    let tracks = tracks.into_owned();
+                    self.player(PlayerCommand::Enqueue(tracks))
+                }
+                None => Task::none(),
             },
             Message::SeekDrag(fraction) => {
                 self.playback.seeking =
@@ -246,9 +286,63 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ToggleSaved(collection) => match self.library_item(&collection) {
+                Some(item) => {
+                    let saved = !self.is_saved(&collection);
+                    self.set_local_saved(&item, saved);
+                    let item = Box::new(item);
+                    Task::perform(self.backend.set_saved((*item).clone(), saved), move |r| {
+                        Message::LibrarySaved(item.clone(), saved, r)
+                    })
+                }
+                None => Task::none(),
+            },
+            Message::LibrarySaved(item, saved, result) => {
+                match result {
+                    Ok(()) => self.toast(
+                        ToastKind::Success,
+                        self.i18n.t(if saved {
+                            "toast.library_added"
+                        } else {
+                            "toast.library_removed"
+                        }),
+                    ),
+                    Err(e) => {
+                        self.set_local_saved(&item, !saved);
+                        self.error(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::Playlist(msg) => self.on_playlist(msg),
             Message::Download(target) => {
-                self.toast(ToastKind::Info, self.i18n.t("toast.download_queued"));
-                Task::perform(self.backend.download(target), Message::Done)
+                Task::perform(self.backend.download(target), Message::DownloadQueued)
+            }
+            Message::DownloadCollection(collection) => {
+                let target = match collection {
+                    Collection::Album(id) => self
+                        .albums
+                        .get(&id)
+                        .and_then(Loadable::get)
+                        .map(|a| DownloadTarget::Album(a.clone())),
+                    Collection::Playlist(id) => self
+                        .playlists
+                        .get(&id)
+                        .and_then(Loadable::get)
+                        .map(|p| DownloadTarget::Playlist(p.clone())),
+                    Collection::Artist(_) | Collection::Mix(_) => None,
+                };
+                match target {
+                    Some(target) => self.update(Message::Download(target)),
+                    None => Task::none(),
+                }
+            }
+            Message::DownloadQueued(result) => {
+                match result {
+                    Ok(()) => self.toast(ToastKind::Info, self.i18n.t("toast.download_queued")),
+                    Err(e) => self.error(e),
+                }
+                Task::none()
             }
             Message::CancelDownload(id) => {
                 Task::perform(self.backend.cancel_download(id), Message::Done)
@@ -299,7 +393,7 @@ impl App {
             Message::UpdateChecked(result) => {
                 self.update_status = match result {
                     Ok(status) => status,
-                    Err(e) => UpdateStatus::Failed(e.0),
+                    Err(e) => UpdateStatus::Failed(e.text),
                 };
                 Task::none()
             }
@@ -345,23 +439,267 @@ impl App {
     }
 
     /// The tracks a [`TrackSource`] stands for, as currently shown.
-    pub fn source_tracks(&self, source: &TrackSource) -> Option<&[Track]> {
-        match source {
-            TrackSource::Album(id) => self.albums.get(id)?.get().map(|a| a.tracks.as_slice()),
-            TrackSource::Playlist(id) => self.playlists.get(id)?.get().map(|p| p.tracks.as_slice()),
-            TrackSource::ArtistTop(id) => {
-                self.artists.get(id)?.get().map(|a| a.top_tracks.as_slice())
+    pub fn source_tracks(&self, source: &TrackSource) -> Option<Cow<'_, [Track]>> {
+        let library = &self.library;
+        let tracks = match source {
+            TrackSource::Album(id) => &self.albums.get(id)?.get()?.tracks,
+            TrackSource::Playlist(id) => &self.playlists.get(id)?.get()?.tracks,
+            TrackSource::ArtistTop(id) => &self.artists.get(id)?.get()?.top_tracks,
+            TrackSource::Podcast(id) => {
+                let podcast = self.podcasts.get(id)?.get()?;
+                let episodes = podcast.episodes.iter();
+                return Some(episodes.map(|e| episode_track(e, &podcast.title)).collect());
             }
-            TrackSource::Favourites => self.library.favourites.get().map(Vec::as_slice),
-            TrackSource::Offline => self.library.offline.get().map(Vec::as_slice),
-            TrackSource::Search => self
-                .search
-                .results
-                .as_ref()?
-                .get()
-                .map(|r| r.tracks.as_slice()),
-            TrackSource::Queue => Some(self.playback.queue.as_slice()),
+            TrackSource::Favourites => library.favourites.get()?,
+            TrackSource::History => library.history.get()?,
+            TrackSource::Offline => library.offline.get()?,
+            TrackSource::Search => &self.search.results.as_ref()?.get()?.tracks,
+            TrackSource::Queue => &self.playback.queue,
+        };
+        Some(Cow::Borrowed(tracks))
+    }
+
+    /// The album, artist or playlist of a page, as the library keeps it.
+    fn library_item(&self, collection: &Collection) -> Option<LibraryItem> {
+        match collection {
+            Collection::Album(id) => {
+                let album = self.albums.get(id)?.get()?;
+                Some(LibraryItem::Album(Album {
+                    tracks: Vec::new(),
+                    ..album.clone()
+                }))
+            }
+            Collection::Artist(id) => {
+                let artist = self.artists.get(id)?.get()?;
+                Some(LibraryItem::Artist(Artist {
+                    id: artist.id,
+                    name: artist.name.clone(),
+                    picture: artist.picture.clone(),
+                    fans: artist.fans,
+                    ..Artist::default()
+                }))
+            }
+            Collection::Playlist(id) => {
+                let playlist = self.playlists.get(id)?.get()?;
+                Some(LibraryItem::Playlist(Playlist {
+                    tracks: Vec::new(),
+                    ..playlist.clone()
+                }))
+            }
+            Collection::Mix(_) => None,
         }
+    }
+
+    /// It is in the user's library, as far as we know.
+    pub fn is_saved(&self, collection: &Collection) -> bool {
+        fn has<T>(list: &Loadable<Vec<T>>, pred: impl Fn(&T) -> bool) -> bool {
+            list.get().is_some_and(|l| l.iter().any(pred))
+        }
+        let library = &self.library;
+        match collection {
+            Collection::Album(id) => has(&library.albums, |a| a.id == *id),
+            Collection::Artist(id) => has(&library.artists, |a| a.id == *id),
+            Collection::Playlist(id) => has(&library.playlists, |p| p.id == *id),
+            Collection::Mix(_) => false,
+        }
+    }
+
+    fn set_local_saved(&mut self, item: &LibraryItem, saved: bool) {
+        fn set<T: Clone>(
+            list: &mut Loadable<Vec<T>>,
+            item: &T,
+            saved: bool,
+            same: impl Fn(&T) -> bool,
+        ) {
+            if let Loadable::Loaded(list) = list {
+                list.retain(|x| !same(x));
+                if saved {
+                    list.insert(0, item.clone());
+                }
+            }
+        }
+        let library = &mut self.library;
+        match item {
+            LibraryItem::Album(a) => set(&mut library.albums, a, saved, |x| x.id == a.id),
+            LibraryItem::Artist(a) => set(&mut library.artists, a, saved, |x| x.id == a.id),
+            LibraryItem::Playlist(p) => set(&mut library.playlists, p, saved, |x| x.id == p.id),
+        }
+    }
+
+    fn fetch_playlists(&self) -> Task<Message> {
+        Task::perform(self.backend.library_playlists(), |r| {
+            loaded(Loaded::Playlists(r))
+        })
+    }
+
+    fn on_playlist(&mut self, msg: PlaylistMsg) -> Task<Message> {
+        match msg {
+            PlaylistMsg::Pick(tracks) => {
+                self.dialog = Some(Dialog::PickPlaylist(tracks));
+                Task::none()
+            }
+            PlaylistMsg::PickAll(source) => {
+                let tracks = self.source_tracks(&source).map(Cow::into_owned);
+                self.dialog = tracks.filter(|t| !t.is_empty()).map(Dialog::PickPlaylist);
+                Task::none()
+            }
+            PlaylistMsg::New(tracks) => self.name_playlist(None, String::new(), tracks),
+            PlaylistMsg::Rename(id, title) => self.name_playlist(Some(id), title, Vec::new()),
+            PlaylistMsg::AskDelete(id, title) => {
+                self.dialog = Some(Dialog::Delete {
+                    id,
+                    title,
+                    busy: false,
+                });
+                Task::none()
+            }
+            PlaylistMsg::Title(text) => {
+                if let Some(Dialog::Name { title, .. }) = &mut self.dialog {
+                    *title = text;
+                }
+                Task::none()
+            }
+            PlaylistMsg::Close => {
+                self.dialog = None;
+                Task::none()
+            }
+            PlaylistMsg::Submit => match &mut self.dialog {
+                Some(Dialog::Name {
+                    id,
+                    title,
+                    tracks,
+                    busy,
+                }) if !*busy && !title.trim().is_empty() => {
+                    *busy = true;
+                    let title = title.trim().to_owned();
+                    match *id {
+                        Some(id) => Task::perform(
+                            self.backend.rename_playlist(id, title.clone()),
+                            move |r| Message::Playlist(PlaylistMsg::Renamed(id, title.clone(), r)),
+                        ),
+                        None => Task::perform(
+                            self.backend.create_playlist(title, std::mem::take(tracks)),
+                            |r| Message::Playlist(PlaylistMsg::Created(r)),
+                        ),
+                    }
+                }
+                Some(Dialog::Delete { id, busy, .. }) if !*busy => {
+                    *busy = true;
+                    let id = *id;
+                    Task::perform(self.backend.delete_playlist(id), move |r| {
+                        Message::Playlist(PlaylistMsg::Deleted(id, r))
+                    })
+                }
+                _ => Task::none(),
+            },
+            PlaylistMsg::Created(result) => {
+                self.dialog = None;
+                match result {
+                    Ok(_) => {
+                        self.toast(ToastKind::Success, self.i18n.t("toast.playlist_created"));
+                        self.fetch_playlists()
+                    }
+                    Err(e) => {
+                        self.error(e);
+                        Task::none()
+                    }
+                }
+            }
+            PlaylistMsg::Renamed(id, title, result) => {
+                self.dialog = None;
+                if let Err(e) = result {
+                    self.error(e);
+                    return Task::none();
+                }
+                if let Loadable::Loaded(list) = &mut self.library.playlists {
+                    for p in list.iter_mut().filter(|p| p.id == id) {
+                        p.title.clone_from(&title);
+                    }
+                }
+                if let Some(Loadable::Loaded(p)) = self.playlists.get_mut(&id) {
+                    p.title = title;
+                }
+                Task::none()
+            }
+            PlaylistMsg::Deleted(id, result) => {
+                self.dialog = None;
+                if let Err(e) = result {
+                    self.error(e);
+                    return Task::none();
+                }
+                self.toast(ToastKind::Success, self.i18n.t("toast.playlist_deleted"));
+                self.playlists.remove(&id);
+                self.own_playlists.remove(&id);
+                if let Loadable::Loaded(list) = &mut self.library.playlists {
+                    list.retain(|p| p.id != id);
+                }
+                if *self.history.current() == Route::Playlist(id) {
+                    return self.update(Message::Navigate(Route::Playlists));
+                }
+                Task::none()
+            }
+            PlaylistMsg::AddTo(id, title) => {
+                let Some(Dialog::PickPlaylist(tracks)) = self.dialog.take() else {
+                    return Task::none();
+                };
+                Task::perform(self.backend.add_to_playlist(id, tracks), move |r| {
+                    Message::Playlist(PlaylistMsg::Added(title.clone(), r))
+                })
+            }
+            PlaylistMsg::Added(title, result) => match result {
+                Ok(()) => {
+                    let text = self
+                        .i18n
+                        .tf("toast.playlist_added", &[("title", title.as_str())]);
+                    self.toast(ToastKind::Success, text);
+                    self.fetch_playlists()
+                }
+                Err(e) => {
+                    self.error(e);
+                    Task::none()
+                }
+            },
+            PlaylistMsg::Remove(id, track) => {
+                if let Some(Loadable::Loaded(p)) = self.playlists.get_mut(&id) {
+                    p.tracks.retain(|t| t.id != track.id);
+                    p.track_count = p.tracks.len() as u32;
+                }
+                Task::perform(
+                    self.backend.remove_from_playlist(id, vec![*track]),
+                    move |r| Message::Playlist(PlaylistMsg::Removed(id, r)),
+                )
+            }
+            PlaylistMsg::Removed(id, result) => {
+                match result {
+                    Ok(()) => {
+                        self.toast(ToastKind::Success, self.i18n.t("toast.playlist_removed"));
+                        Task::none()
+                    }
+                    Err(e) => {
+                        self.error(e);
+                        // Show it as it really is again.
+                        Task::perform(self.backend.playlist(id), move |r| {
+                            loaded(Loaded::Playlist(id, r))
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    fn name_playlist(
+        &mut self,
+        id: Option<Id>,
+        title: String,
+        tracks: Vec<Track>,
+    ) -> Task<Message> {
+        self.dialog = Some(Dialog::Name {
+            id,
+            title,
+            tracks,
+            busy: false,
+        });
+        operation::focus(crate::ui::dialog::NAME_INPUT)
     }
 
     fn set_volume(&mut self, volume: f32) -> Task<Message> {
@@ -416,6 +754,12 @@ impl App {
             return Task::none();
         };
         if !matches!(self.session, Session::LoggedIn(_)) {
+            return Task::none();
+        }
+        if self.dialog.is_some() {
+            if key == Key::Named(Named::Escape) {
+                self.dialog = None;
+            }
             return Task::none();
         }
         match key.as_ref() {
@@ -498,6 +842,7 @@ impl App {
             // Section titles come from the backend in the account's language: refetch them.
             self.home = Loadable::Loading;
             self.explore = Loadable::Loading;
+            self.channels.clear();
             tasks.push(Task::perform(self.backend.home(), |r| {
                 loaded(Loaded::Home(r))
             }));
@@ -532,9 +877,32 @@ impl App {
                 )
             }
             LoginMsg::WithDeezer => {
-                // The embedded Deezer login window is a later task: it will end in
-                // `LoginMsg::Done`. Until then, say so and point at the ARL field.
-                self.toast(ToastKind::Info, self.i18n.t("login.embedded_soon"));
+                let Session::LoggedOut(form) = &mut self.session else {
+                    return Task::none();
+                };
+                if form.window {
+                    return Task::none();
+                }
+                form.window = true;
+                form.error = None;
+                Task::perform(self.backend.login_with_browser(), |r| {
+                    Message::Login(LoginMsg::WindowDone(r))
+                })
+            }
+            LoginMsg::WindowDone(result) => {
+                // Logged in with an ARL meanwhile: that is settled.
+                let Session::LoggedOut(form) = &mut self.session else {
+                    return Task::none();
+                };
+                form.window = false;
+                match result {
+                    Ok(Some(user)) => {
+                        let main = self.restore_main();
+                        return Task::batch([self.logged_in(user), main]);
+                    }
+                    Ok(None) => {}
+                    Err(e) => form.error = Some(e.text),
+                }
                 Task::none()
             }
             LoginMsg::Done(result) => match result {
@@ -542,7 +910,7 @@ impl App {
                 Err(e) => {
                     if let Session::LoggedOut(form) = &mut self.session {
                         form.busy = false;
-                        form.error = Some(e.0);
+                        form.error = Some(e.text);
                     }
                     Task::none()
                 }
@@ -555,35 +923,44 @@ impl App {
                     self.error(e);
                     return Task::none();
                 }
-                self.session = Session::LoggedOut(LoginForm::default());
-                self.history = History::default();
-                self.home = Loadable::Loading;
-                self.explore = Loadable::Loading;
-                self.library = Library::default();
-                self.playlists.clear();
-                self.search = SearchState::default();
-                self.panel = None;
-                self.favourite_ids.clear();
+                self.signed_out(LoginForm::default());
                 Task::none()
             }
         }
     }
 
+    /// Back to the login screen, forgetting what belongs to the account.
+    fn signed_out(&mut self, form: LoginForm) {
+        self.session = Session::LoggedOut(form);
+        self.history = History::default();
+        self.home = Loadable::Loading;
+        self.explore = Loadable::Loading;
+        self.channels.clear();
+        self.library = Library::default();
+        self.playlists.clear();
+        self.search = SearchState::default();
+        self.panel = None;
+        self.dialog = None;
+        self.favourite_ids.clear();
+        self.own_playlists.clear();
+    }
+
     fn logged_in(&mut self, user: User) -> Task<Message> {
-        let picture = self.images.want(&self.backend, [&user.picture]);
         self.session = Session::LoggedIn(user);
         let b = &self.backend;
         Task::batch([
-            picture,
             Task::perform(b.favourite_tracks(), |r| loaded(Loaded::Favourites(r))),
-            Task::perform(b.library_playlists(), |r| loaded(Loaded::Playlists(r))),
+            self.fetch_playlists(),
+            // Their pages show whether they are in the library.
+            Task::perform(b.library_albums(), |r| loaded(Loaded::Albums(r))),
+            Task::perform(b.library_artists(), |r| loaded(Loaded::Artists(r))),
             self.enter_page(),
         ])
     }
 
     /// Loads what the current page needs and scrolls it to the top.
     fn enter_page(&mut self) -> Task<Message> {
-        self.scrolled = false;
+        self.scroll = 0.0;
         let b = self.backend.clone();
         let load = match self.history.current().clone() {
             Route::Home if !matches!(self.home, Loadable::Loaded(_)) => {
@@ -620,6 +997,15 @@ impl App {
             Route::Albums => Task::perform(b.library_albums(), |r| loaded(Loaded::Albums(r))),
             Route::Artists => Task::perform(b.library_artists(), |r| loaded(Loaded::Artists(r))),
             Route::Podcasts => Task::perform(b.library_podcasts(), |r| loaded(Loaded::Podcasts(r))),
+            Route::History => Task::perform(b.history(), |r| loaded(Loaded::History(r))),
+            Route::Channel { target, .. }
+                if !matches!(self.channels.get(&target), Some(Loadable::Loaded(_))) =>
+            {
+                self.channels.insert(target.clone(), Loadable::Loading);
+                Task::perform(b.page(target.clone()), move |r| {
+                    loaded(Loaded::Channel(target.clone(), r))
+                })
+            }
             Route::Downloaded => Task::perform(b.offline_tracks(), |r| loaded(Loaded::Offline(r))),
             Route::Search => operation::focus(SEARCH_INPUT),
             Route::Settings => Task::perform(b.output_devices(), |r| loaded(Loaded::Devices(r))),
@@ -632,110 +1018,68 @@ impl App {
     }
 
     fn on_loaded(&mut self, l: Loaded) -> Task<Message> {
-        let mut pictures: Vec<Picture> = Vec::new();
-        match l {
-            Loaded::Home(r) => {
-                if let Ok(sections) = &r {
-                    pictures.extend(section_pictures(sections));
-                }
-                self.home = Loadable::from_result(r);
-            }
-            Loaded::Explore(r) => {
-                if let Ok(sections) = &r {
-                    pictures.extend(section_pictures(sections));
-                }
-                self.explore = Loadable::from_result(r);
+        let failed = match l {
+            Loaded::Home(r) => self.home.refresh(r),
+            Loaded::Explore(r) => self.explore.refresh(r),
+            Loaded::Channel(target, r) => {
+                self.channels.insert(target, Loadable::from_result(r));
+                None
             }
             Loaded::Album(id, r) => {
-                if let Ok(a) = &r {
-                    pictures.push(a.cover.clone());
-                    pictures.extend(a.artists.iter().map(|x| x.picture.clone()));
-                }
                 self.albums.insert(id, Loadable::from_result(r));
+                None
             }
             Loaded::Artist(id, r) => {
-                if let Ok(a) = &r {
-                    pictures.push(a.picture.clone());
-                    pictures.extend(a.albums.iter().map(|x| x.cover.clone()));
-                    pictures.extend(a.related.iter().map(|x| x.picture.clone()));
-                    pictures.extend(track_pictures(&a.top_tracks));
-                }
                 self.artists.insert(id, Loadable::from_result(r));
+                None
             }
-            Loaded::Playlist(id, r) => {
-                if let Ok(p) = &r {
-                    pictures.push(p.picture.clone());
-                    pictures.extend(track_pictures(&p.tracks));
-                }
-                // Keep a copy we already show when a refresh fails.
-                if r.is_ok() || !matches!(self.playlists.get(&id), Some(Loadable::Loaded(_))) {
-                    self.playlists.insert(id, Loadable::from_result(r));
-                }
-            }
+            Loaded::Playlist(id, r) => self
+                .playlists
+                .entry(id)
+                .or_insert(Loadable::Loading)
+                .refresh(r),
             Loaded::Podcast(id, r) => {
-                if let Ok(p) = &r {
-                    pictures.push(p.picture.clone());
-                }
                 self.podcasts.insert(id, Loadable::from_result(r));
+                None
             }
             Loaded::Favourites(r) => {
                 if let Ok(tracks) = &r {
                     self.favourite_ids = tracks.iter().map(|t| t.id).collect();
-                    pictures.extend(track_pictures(tracks));
                 }
-                self.library.favourites = Loadable::from_result(r);
+                self.library.favourites.refresh(r)
             }
             Loaded::Playlists(r) => {
-                if let Ok(list) = &r {
-                    pictures.extend(list.iter().map(|p| p.picture.clone()));
+                if let (Ok(list), Session::LoggedIn(user)) = (&r, &self.session) {
+                    let own = |p: &&Playlist| {
+                        !p.is_loved_tracks && p.creator.as_ref().is_some_and(|c| c.id == user.id)
+                    };
+                    self.own_playlists = list.iter().filter(own).map(|p| p.id).collect();
                 }
-                self.library.playlists = Loadable::from_result(r);
+                self.library.playlists.refresh(r)
             }
-            Loaded::Albums(r) => {
-                if let Ok(list) = &r {
-                    pictures.extend(list.iter().map(|a| a.cover.clone()));
-                }
-                self.library.albums = Loadable::from_result(r);
-            }
-            Loaded::Artists(r) => {
-                if let Ok(list) = &r {
-                    pictures.extend(list.iter().map(|a| a.picture.clone()));
-                }
-                self.library.artists = Loadable::from_result(r);
-            }
-            Loaded::Podcasts(r) => {
-                if let Ok(list) = &r {
-                    pictures.extend(list.iter().map(|p| p.picture.clone()));
-                }
-                self.library.podcasts = Loadable::from_result(r);
-            }
-            Loaded::Offline(r) => {
-                if let Ok(tracks) = &r {
-                    pictures.extend(track_pictures(tracks));
-                }
-                self.library.offline = Loadable::from_result(r);
-            }
+            Loaded::Albums(r) => self.library.albums.refresh(r),
+            Loaded::Artists(r) => self.library.artists.refresh(r),
+            Loaded::Podcasts(r) => self.library.podcasts.refresh(r),
+            Loaded::History(r) => self.library.history.refresh(r),
+            Loaded::Offline(r) => self.library.offline.refresh(r),
             Loaded::Lyrics(id, r) => {
                 self.lyrics.insert(id, Loadable::from_result(r));
                 self.lyric_line = None;
                 return self.follow_lyrics();
             }
-            Loaded::Devices(r) => self.devices = Loadable::from_result(r),
+            Loaded::Devices(r) => self.devices.refresh(r),
             Loaded::Search(generation, r) => {
                 if generation != self.search.generation {
                     return Task::none();
                 }
-                if let Ok(results) = &r {
-                    pictures.extend(track_pictures(&results.tracks));
-                    pictures.extend(results.albums.iter().map(|a| a.cover.clone()));
-                    pictures.extend(results.artists.iter().map(|a| a.picture.clone()));
-                    pictures.extend(results.playlists.iter().map(|p| p.picture.clone()));
-                    pictures.extend(results.podcasts.iter().map(|p| p.picture.clone()));
-                }
                 self.search.results = Some(Loadable::from_result(r));
+                None
             }
+        };
+        if let Some(error) = failed {
+            self.error(error);
         }
-        self.images.want(&self.backend, pictures.iter())
+        Task::none()
     }
 
     fn on_backend(&mut self, event: BackendEvent) -> Task<Message> {
@@ -746,7 +1090,11 @@ impl App {
                         track.as_ref().map(|t| t.id) != self.playback.track.as_ref().map(|t| t.id);
                     let picture = track
                         .as_ref()
-                        .map(|t| self.images.want(&self.backend, [&t.album.cover]))
+                        // Whole, for the accent colour, even when no view shows it so.
+                        .map(|t| {
+                            self.images
+                                .want(&self.backend, &t.album.cover, Detail::Full)
+                        })
                         .unwrap_or_else(Task::none);
                     self.playback.track = track.map(|t| *t);
                     if changed {
@@ -768,12 +1116,9 @@ impl App {
                     self.follow_lyrics()
                 }
                 PlayerEvent::Queue { tracks, index } => {
-                    let task = self
-                        .images
-                        .want(&self.backend, track_pictures(&tracks).iter());
                     self.playback.queue = tracks;
                     self.playback.index = index;
-                    task
+                    Task::none()
                 }
                 PlayerEvent::Volume(volume) => {
                     self.playback.volume = volume;
@@ -800,19 +1145,37 @@ impl App {
                             .iter()
                             .any(|o| o.id == d.id && o.state != crate::backend::DownloadState::Done)
                 });
-                let task = self
-                    .images
-                    .want(&self.backend, list.iter().map(|d| &d.picture));
                 self.downloads = list;
                 if finished && *self.history.current() == Route::Downloaded {
-                    return Task::batch([
-                        task,
-                        Task::perform(self.backend.offline_tracks(), |r| {
-                            loaded(Loaded::Offline(r))
-                        }),
-                    ]);
+                    return Task::perform(self.backend.offline_tracks(), |r| {
+                        loaded(Loaded::Offline(r))
+                    });
                 }
-                task
+                Task::none()
+            }
+            BackendEvent::Online(online) => {
+                let back = online && !self.online;
+                self.online = online;
+                if !back {
+                    return Task::none();
+                }
+                self.images.retry();
+                if self.page_is(Status::Failed) && matches!(self.session, Session::LoggedIn(_)) {
+                    return self.enter_page();
+                }
+                Task::none()
+            }
+            BackendEvent::SignedOut(reason) => {
+                if !matches!(self.session, Session::LoggedIn(_)) {
+                    return Task::none();
+                }
+                self.signed_out(LoginForm::failed(reason));
+                // Stops the music too.
+                Task::perform(self.backend.logout(), Message::Done)
+            }
+            BackendEvent::Error(text) => {
+                self.toast(ToastKind::Error, text);
+                Task::none()
             }
             BackendEvent::Update(status) => {
                 self.update_status = status;
@@ -873,8 +1236,11 @@ impl App {
     }
 }
 
-fn track_pictures(tracks: &[Track]) -> Vec<Picture> {
-    tracks.iter().map(|t| t.album.cover.clone()).collect()
+/// A random number below `n`, which is not 0.
+fn random_below(n: usize) -> usize {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let random = RandomState::new().build_hasher().finish();
+    (random % n as u64) as usize
 }
 
 pub fn item_picture(item: &Item) -> &Picture {
@@ -887,11 +1253,4 @@ pub fn item_picture(item: &Item) -> &Picture {
         Item::Episode(e) => &e.picture,
         Item::Mix(m) => &m.picture,
     }
-}
-
-fn section_pictures(sections: &[Section]) -> Vec<Picture> {
-    sections
-        .iter()
-        .flat_map(|s| s.items.iter().map(item_picture).cloned())
-        .collect()
 }

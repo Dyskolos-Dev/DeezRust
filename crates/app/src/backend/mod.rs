@@ -5,16 +5,16 @@
 //! `iced::Task::perform` as is, and every live change (playback position, download
 //! progress…) arrives on the single [`Backend::events`] stream.
 //!
-//! [`mock::MockBackend`] implements it with believable fake data so the whole UI runs today;
-//! a later task implements it on top of dz-deezer, dz-player, dz-offline, dz-desktop and
-//! dz-updater.
+//! [`deezer::DeezerBackend`] implements it on top of dz-deezer and dz-player;
+//! [`mock::MockBackend`] with believable fake data, to work on the UI (`--mock`).
+pub mod deezer;
 pub mod mock;
 mod mock_data;
 
 use dz_core::settings::UpdateChannel;
 use dz_core::{
-    Album, Artist, Id, Lyrics, Picture, Playlist, Podcast, SearchResults, Section, Settings, Track,
-    User,
+    Album, AlbumRef, Artist, ArtistRef, Episode, Id, Lyrics, Picture, Playlist, Podcast,
+    SearchResults, Section, Settings, Track, User,
 };
 use iced::futures::future::BoxFuture;
 use iced::futures::stream::BoxStream;
@@ -22,13 +22,40 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+/// What a failure means for the UI, beyond its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ErrorKind {
+    #[default]
+    Other,
+    /// Deezer cannot be reached: worth trying again later.
+    Network,
+    /// There is no valid session any more: [`BackendEvent::SignedOut`] says so too.
+    SignedOut,
+}
+
 /// A failed backend call, already phrased for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendError(pub String);
+pub struct BackendError {
+    pub text: String,
+    pub kind: ErrorKind,
+}
+
+impl BackendError {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self::with_kind(ErrorKind::Other, text)
+    }
+
+    pub fn with_kind(kind: ErrorKind, text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            kind,
+        }
+    }
+}
 
 impl fmt::Display for BackendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.text)
     }
 }
 
@@ -60,10 +87,12 @@ impl RepeatMode {
 /// What the UI asks the audio engine to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerCommand {
-    /// Replace the queue and start at `start`.
+    /// Replace the queue and start at `start`. `mix`: the endless source these tracks come
+    /// from, which keeps filling the queue when it runs out.
     Play {
         tracks: Vec<Track>,
         start: usize,
+        mix: Option<String>,
     },
     TogglePause,
     Next,
@@ -156,6 +185,14 @@ pub enum UpdateStatus {
     Failed(String),
 }
 
+/// What can be kept in the library besides tracks.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LibraryItem {
+    Album(Album),
+    Artist(Artist),
+    Playlist(Playlist),
+}
+
 /// Live changes pushed by the backend.
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
@@ -163,6 +200,12 @@ pub enum BackendEvent {
     /// The whole download list, whenever it changes.
     Downloads(Vec<DownloadItem>),
     Update(UpdateStatus),
+    /// Deezer became reachable (true) or unreachable.
+    Online(bool),
+    /// The session is no longer valid: log in again. Says why.
+    SignedOut(String),
+    /// Something went wrong outside a call, e.g. the session could not be saved.
+    Error(String),
 }
 
 /// A decoded picture, ready for `iced::widget::image::Handle::from_rgba`.
@@ -180,11 +223,16 @@ pub trait Backend: Send + Sync + 'static {
     /// The account of the saved session, if any.
     fn restore_session(&self) -> Fut<Option<User>>;
     fn login_with_arl(&self, arl: String) -> Fut<User>;
+    /// Opens Deezer's login page in a window of its own and waits for the user to log in there;
+    /// `None` when they close it first.
+    fn login_with_browser(&self) -> Fut<Option<User>>;
     fn logout(&self) -> Fut<()>;
 
     // Catalogue.
     fn home(&self) -> Fut<Vec<Section>>;
     fn explore(&self) -> Fut<Vec<Section>>;
+    /// A page of sections opened from a `page:` mix tile (an Explore genre, mood…).
+    fn page(&self, target: String) -> Fut<Vec<Section>>;
     fn search(&self, query: String) -> Fut<SearchResults>;
     fn album(&self, id: Id) -> Fut<Album>;
     fn artist(&self, id: Id) -> Fut<Artist>;
@@ -202,6 +250,16 @@ pub trait Backend: Send + Sync + 'static {
     fn library_albums(&self) -> Fut<Vec<Album>>;
     fn library_artists(&self) -> Fut<Vec<Artist>>;
     fn library_podcasts(&self) -> Fut<Vec<Podcast>>;
+    /// Recently played tracks, most recent first.
+    fn history(&self) -> Fut<Vec<Track>>;
+    /// Add an album, artist or playlist to the library, or take it out.
+    fn set_saved(&self, item: LibraryItem, saved: bool) -> Fut<()>;
+    /// Creates a private playlist holding `tracks`; returns its id.
+    fn create_playlist(&self, title: String, tracks: Vec<Track>) -> Fut<Id>;
+    fn rename_playlist(&self, id: Id, title: String) -> Fut<()>;
+    fn delete_playlist(&self, id: Id) -> Fut<()>;
+    fn add_to_playlist(&self, id: Id, tracks: Vec<Track>) -> Fut<()>;
+    fn remove_from_playlist(&self, id: Id, tracks: Vec<Track>) -> Fut<()>;
     /// Tracks available offline.
     fn offline_tracks(&self) -> Fut<Vec<Track>>;
 
@@ -222,6 +280,53 @@ pub trait Backend: Send + Sync + 'static {
 
     /// The live event stream. The UI subscribes to it once.
     fn events(&self) -> BoxStream<'static, BackendEvent>;
+}
+
+/// Set in the id of a [`Track`] that stands for a podcast episode: the queue and the player
+/// only know tracks, and episode ids overlap track ids.
+const EPISODE: Id = 1 << 63;
+
+/// An episode as a queue entry: the podcast takes the place of the album and the artist, the
+/// stream URL that of the track token. [`track_episode`] turns it back.
+pub fn episode_track(episode: &Episode, podcast: &str) -> Track {
+    Track {
+        id: episode.id | EPISODE,
+        title: episode.title.clone(),
+        artists: (!podcast.is_empty())
+            .then(|| ArtistRef {
+                id: episode.podcast_id,
+                name: podcast.to_owned(),
+                picture: Picture::default(),
+            })
+            .into_iter()
+            .collect(),
+        album: AlbumRef {
+            id: episode.podcast_id,
+            title: podcast.to_owned(),
+            cover: episode.picture.clone(),
+        },
+        duration_secs: episode.duration_secs,
+        track_token: episode.stream_url.clone(),
+        readable: true,
+        ..Track::default()
+    }
+}
+
+pub fn is_episode(track: &Track) -> bool {
+    track.id & EPISODE != 0
+}
+
+/// The episode behind a track made by [`episode_track`].
+pub fn track_episode(track: &Track) -> Option<Episode> {
+    is_episode(track).then(|| Episode {
+        id: track.id & !EPISODE,
+        title: track.title.clone(),
+        podcast_id: track.album.id,
+        picture: track.album.cover.clone(),
+        duration_secs: track.duration_secs,
+        stream_url: track.track_token.clone(),
+        ..Episode::default()
+    })
 }
 
 /// A shareable backend; hashes by identity so it can key an `iced::Subscription`.
@@ -251,5 +356,32 @@ impl Hash for BackendHandle {
 impl fmt::Debug for BackendHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("BackendHandle")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn episodes_travel_as_tracks() {
+        let episode = Episode {
+            id: 5_001,
+            title: "Pilot".into(),
+            podcast_id: 12,
+            duration_secs: 1_800,
+            stream_url: Some("https://podcasts.example.com/1.mp3".into()),
+            ..Episode::default()
+        };
+        let track = episode_track(&episode, "Tech Talk");
+        assert!(is_episode(&track));
+        assert_ne!(track.id, episode.id);
+        assert_eq!(track.artist_names(), "Tech Talk");
+        assert_eq!(track_episode(&track), Some(episode));
+        let song = Track {
+            id: 5_001,
+            ..Track::default()
+        };
+        assert_eq!(track_episode(&song), None);
     }
 }

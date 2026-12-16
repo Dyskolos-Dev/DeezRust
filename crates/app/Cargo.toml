@@ -24,6 +24,15 @@ iced = { version = "0.14", features = ["image", "svg", "tokio", "advanced"] }
 lucide-icons = "1.92"
 sys-locale = "0.3"
 rfd = "0.15"
+# Same decoder as iced's `image` feature.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# The embedded Deezer login window and the protected session file.
+[target."cfg(windows)".dependencies]
+wry = "0.58"
+tao = "0.38"
+windows-sys = { version = "0.101.0", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
 
 [dev-dependencies]
 iced_test = "0.14"
+tempfile = "3"

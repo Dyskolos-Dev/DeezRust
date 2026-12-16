@@ -1,29 +1,51 @@
 //! Artwork and cover cards.
 use crate::app::{Collection, Ctx, Element, Message};
+use crate::backend::{episode_track, PlayerCommand};
+use crate::images::Detail;
 use crate::route::Route;
 use crate::ui::style;
 use crate::ui::theme::{alpha, layout, radius, size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::fab;
 use crate::ui::widgets::ellipsize;
 use crate::ui::widgets::icons::{icon, Icon};
-use dz_core::{Item, Picture};
-use iced::widget::{button, column, container, hover, image, text};
+use dz_core::{Item, Picture, Track};
+use iced::widget::{button, column, container, hover, image, sensor, text};
 use iced::{Alignment, ContentFit, Length};
 
-/// The picture if it is loaded, a tinted placeholder with a music note otherwise.
+/// Pictures this close to the view (in pixels) load ahead of it.
+const AHEAD: f32 = 600.0;
+
+/// The picture if it is loaded, a tinted placeholder with a music note otherwise; it loads once
+/// it is about to be seen.
 pub fn art<'a>(cx: &Ctx<'a>, picture: &Picture, side: f32, r: f32) -> Element<'a> {
-    match cx.images.get(picture) {
-        Some(handle) => image(handle.clone())
-            .width(side)
-            .height(side)
-            .content_fit(ContentFit::Cover)
-            .border_radius(r)
-            .into(),
-        None => container(icon(Icon::Music, side * 0.3).color(alpha(cx.pal.muted, 0.5)))
-            .center(side)
-            .style(style::filled(cx.pal.card, r))
-            .into(),
+    let detail = Detail::for_side(side);
+    let (content, loaded): (Element<'a>, bool) = match cx.images.get(picture, detail) {
+        Some((handle, exact)) => (
+            image(handle.clone())
+                .width(side)
+                .height(side)
+                .content_fit(ContentFit::Cover)
+                .border_radius(r)
+                .into(),
+            exact,
+        ),
+        None => (
+            container(icon(Icon::Music, side * 0.3).color(alpha(cx.pal.muted, 0.5)))
+                .center(side)
+                .style(style::filled(cx.pal.card, r))
+                .into(),
+            picture.md5.is_empty(),
+        ),
+    };
+    if loaded {
+        return content;
     }
+    let wanted = picture.clone();
+    sensor(content)
+        .key((picture.md5.clone(), cx.images.attempt))
+        .anticipate(AHEAD)
+        .on_show(move |_| Message::WantPicture(wanted.clone(), detail))
+        .into()
 }
 
 /// What a card opens and plays.
@@ -34,32 +56,49 @@ pub struct CardTarget {
 }
 
 pub fn target(item: &Item) -> CardTarget {
-    let (open, play, round) = match item {
+    let collection = |c| Some(Message::PlayCollection(c, false));
+    let single = |track: Track| {
+        Some(Message::Player(PlayerCommand::Play {
+            tracks: vec![track],
+            start: 0,
+            mix: None,
+        }))
+    };
+    let (open, play) = match item {
         Item::Album(a) => (
             Some(Route::Album(a.id)),
-            Some(Collection::Album(a.id)),
-            false,
+            collection(Collection::Album(a.id)),
         ),
         Item::Artist(a) => (
             Some(Route::Artist(a.id)),
-            Some(Collection::Artist(a.id)),
-            true,
+            collection(Collection::Artist(a.id)),
         ),
         Item::Playlist(p) => (
             Some(Route::Playlist(p.id)),
-            Some(Collection::Playlist(p.id)),
-            false,
+            collection(Collection::Playlist(p.id)),
         ),
-        Item::Podcast(p) => (Some(Route::Podcast(p.id)), None, false),
-        Item::Mix(m) => (None, Some(Collection::Mix(m.id.clone())), false),
-        Item::Track(t) => (Some(Route::Album(t.album.id)), None, false),
-        Item::Episode(e) => (Some(Route::Podcast(e.podcast_id)), None, false),
+        Item::Podcast(p) => (Some(Route::Podcast(p.id)), None),
+        // A tile that opens a page (a genre, a mood) rather than plays.
+        Item::Mix(m) => match m.id.strip_prefix("page:") {
+            Some(target) => (
+                Some(Route::Channel {
+                    target: target.to_owned(),
+                    title: m.title.clone(),
+                }),
+                None,
+            ),
+            None => (None, collection(Collection::Mix(m.id.clone()))),
+        },
+        Item::Track(t) => (Some(Route::Album(t.album.id)), single(t.clone())),
+        Item::Episode(e) => (
+            Some(Route::Podcast(e.podcast_id)),
+            single(episode_track(e, "")),
+        ),
     };
-    let play = play.map(|c| Message::PlayCollection(c, false));
     CardTarget {
         open: open.map(Message::Navigate).or_else(|| play.clone()),
         play,
-        round,
+        round: matches!(item, Item::Artist(_)),
     }
 }
 
