@@ -1,11 +1,11 @@
 //! The persistent player bar at the bottom of the main window.
-use crate::app::{App, Ctx, Element, Message, Panel};
+use crate::app::{App, Ctx, Element, FsMsg, Message, Panel};
 use crate::backend::{is_episode, PlayerCommand, RepeatMode};
 use crate::route::Route;
 use crate::ui::shell::{device_picker, toggle_icon};
 use crate::ui::style;
 use crate::ui::theme::{layout, radius, size, space};
-use crate::ui::widgets::buttons::{artist_links, heart, icon_button_tip, link};
+use crate::ui::widgets::buttons::{artist_links, heart, icon_button_tip, link, with_tip};
 use crate::ui::widgets::cover::art;
 use crate::ui::widgets::format_time;
 use crate::ui::widgets::icons::{solid, Icon, Solid};
@@ -135,7 +135,8 @@ fn now_playing<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let cover = button(art(cx, &track.album.cover, 56.0, radius::S))
         .padding(0)
         .style(style::ghost(pal, radius::S))
-        .on_press(Message::Navigate(page.clone()));
+        .on_press(Message::FullScreen(FsMsg::Open(false)));
+    let cover = with_tip(cx, cover, cx.t("fullscreen.open"));
     row![
         cover,
         column![
@@ -158,7 +159,7 @@ fn now_playing<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     .into()
 }
 
-fn volume<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+pub fn volume<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let v = app.playback.volume;
     let glyph = if v <= 0.001 {
         Icon::VolumeX
@@ -216,6 +217,17 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             app.mini_window.is_some(),
             cx.t("player.mini"),
             Message::ToggleMini,
+        ),
+        icon_button_tip(
+            cx,
+            Icon::Maximize2,
+            18.0,
+            false,
+            cx.t("fullscreen.open"),
+            app.playback
+                .track
+                .is_some()
+                .then_some(Message::FullScreen(FsMsg::Open(false))),
         ),
     ]
     .spacing(space::XS)

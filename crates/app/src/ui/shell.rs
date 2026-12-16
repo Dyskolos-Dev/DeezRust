@@ -12,7 +12,7 @@ use crate::ui::widgets::cover::art;
 use crate::ui::widgets::ellipsize;
 use crate::ui::widgets::icons::{icon, Icon};
 use crate::ui::widgets::toast::toasts;
-use crate::ui::{player_bar, widgets};
+use crate::ui::{now_playing, player_bar, widgets};
 use iced::widget::{
     button, column, container, opaque, row, rule, scrollable, space as gap, stack, text,
     text_input, Column,
@@ -140,6 +140,19 @@ fn update_banner<'a>(app: &'a App, cx: &Ctx<'a>) -> Option<Element<'a>> {
 }
 
 fn logged_in<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let Some(fs) = &app.full_screen else {
+        return window_content(app, cx);
+    };
+    let player = now_playing::view(app, cx, fs);
+    if fs.covers(cx.animations) {
+        return player;
+    }
+    // Opening or closing: the window shows through it.
+    stack![window_content(app, cx), opaque(player)].into()
+}
+
+/// Sidebar, main area, side panel and player bar.
+fn window_content<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let main = main_area(app, cx);
     let mut middle = row![sidebar(app, cx), main].spacing(space::S);
     if let Some(panel) = app.panel {
@@ -263,7 +276,8 @@ fn top_bar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                         c.t("nav.downloads"),
                         Message::Navigate(Route::Downloads),
                     ),
-                    context_menu::item(
+                    context_menu::separator(&c),
+                    context_menu::danger_item(
                         &c,
                         Icon::LogOut,
                         c.t("account.logout"),

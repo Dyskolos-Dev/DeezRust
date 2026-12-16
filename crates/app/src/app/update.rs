@@ -80,11 +80,20 @@ impl App {
                 self.images.want(&self.backend, &picture, detail)
             }
             Message::Picture(key, result) => {
+                let current = self
+                    .playback
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| t.album.cover.md5 == key.0);
                 match result {
                     Ok(image) => self.images.insert(key, image),
                     Err(_) => self.images.failed(&key),
                 }
-                Task::none()
+                if current {
+                    self.refresh_backdrop()
+                } else {
+                    Task::none()
+                }
             }
 
             Message::Scrolled(y) => {
@@ -92,11 +101,13 @@ impl App {
                 Task::none()
             }
             Message::Navigate(route) => {
-                if self.history.push(route) {
+                let leave = self.leave_full_screen();
+                let page = if self.history.push(route) {
                     self.enter_page()
                 } else {
                     Task::none()
-                }
+                };
+                Task::batch([leave, page])
             }
             Message::Back => {
                 if self.history.back() {
@@ -255,6 +266,7 @@ impl App {
             Message::CycleRepeat => {
                 self.player(PlayerCommand::SetRepeat(self.playback.repeat.next()))
             }
+            Message::FullScreen(msg) => self.on_full_screen(msg),
             Message::TogglePanel(panel) => {
                 self.panel = if self.panel == Some(panel) {
                     None
@@ -806,6 +818,10 @@ impl App {
             return Task::none();
         }
         match key.as_ref() {
+            Key::Named(Named::F11) => self.update(Message::FullScreen(FsMsg::Toggle)),
+            Key::Named(Named::Escape) if self.full_screen.is_some() => {
+                self.update(Message::FullScreen(FsMsg::Close))
+            }
             Key::Named(Named::Space) if modifiers.is_empty() => {
                 self.player(PlayerCommand::TogglePause)
             }
@@ -837,6 +853,7 @@ impl App {
             .min(Duration::from_millis(200));
         self.last_tick = Some(now);
         self.phase = (self.phase + elapsed.as_secs_f32()) % 3600.0;
+        self.full_screen_tick(now);
         self.toasts
             .retain(|t| now.saturating_duration_since(t.born) < TOAST_LIFETIME);
         if let Some(changed) = self.settings_dirty {
@@ -1182,7 +1199,7 @@ impl App {
                 self.playback.track = track.map(|t| *t);
                 if changed {
                     self.lyric_line = None;
-                    return Task::batch([picture, self.fetch_lyrics()]);
+                    return Task::batch([picture, self.fetch_lyrics(), self.refresh_backdrop()]);
                 }
                 picture
             }
@@ -1222,12 +1239,18 @@ impl App {
         }
     }
 
-    /// Fetches the current track's lyrics when the lyrics panel or the mini-player needs them.
-    fn fetch_lyrics(&mut self) -> Task<Message> {
+    /// Fetches the current track's lyrics when the lyrics panel or the full-screen player needs
+    /// them.
+    pub(super) fn fetch_lyrics(&mut self) -> Task<Message> {
         let Some(track) = &self.playback.track else {
             return Task::none();
         };
-        if self.panel != Some(Panel::Lyrics) || self.lyrics.contains_key(&track.id) {
+        let shown = self.panel == Some(Panel::Lyrics)
+            || self
+                .full_screen
+                .as_ref()
+                .is_some_and(|fs| fs.view == FsView::Lyrics);
+        if !shown || self.lyrics.contains_key(&track.id) {
             return self.follow_lyrics();
         }
         let id = track.id;

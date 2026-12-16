@@ -108,6 +108,33 @@ impl Pal {
         )
     }
 
+    /// The same colours seen through `opacity` (0 to 1): a view fading in or out.
+    pub fn faded(self, opacity: f32) -> Self {
+        let f = |c: Color| Color {
+            a: c.a * opacity,
+            ..c
+        };
+        Pal {
+            dark: self.dark,
+            bg: f(self.bg),
+            surface: f(self.surface),
+            card: f(self.card),
+            elevated: f(self.elevated),
+            hover: f(self.hover),
+            pressed: f(self.pressed),
+            border: f(self.border),
+            text: f(self.text),
+            muted: f(self.muted),
+            faint: f(self.faint),
+            accent: f(self.accent),
+            accent_hover: f(self.accent_hover),
+            on_accent: f(self.on_accent),
+            danger: f(self.danger),
+            success: f(self.success),
+            warning: f(self.warning),
+        }
+    }
+
     /// A colour derived from artwork, toned for a header gradient on this theme.
     pub fn tint(&self, color: Color) -> Color {
         if self.dark {
