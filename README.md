@@ -112,3 +112,7 @@ sont dans [`packaging/README.md`](packaging/README.md).
 | `crates/desktop` (`dz-desktop`) | Discord RPC, contrôles média Windows, zone de notification, raccourcis globaux |
 | `crates/updater` (`dz-updater`) | Mises à jour automatiques depuis les releases GitHub |
 | `crates/app` (`deezrust`) | Application (UI iced) |
+
+---
+
+<p align="center">Made with ❤️ by <a href="https://dyskolos.fr">Dyskolos_</a></p>
