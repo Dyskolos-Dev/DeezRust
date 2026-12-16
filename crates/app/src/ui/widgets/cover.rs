@@ -3,6 +3,7 @@ use crate::app::{Collection, Ctx, Element, Message};
 use crate::backend::{episode_track, PlayerCommand};
 use crate::images::Detail;
 use crate::route::Route;
+use crate::ui::brand;
 use crate::ui::style;
 use crate::ui::theme::{alpha, layout, radius, size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::fab;
@@ -41,12 +42,14 @@ pub fn art_faded<'a>(
                 .into(),
             exact,
         ),
+        // No cover at all: the logo. Still loading: the quiet music note.
+        None if picture.md5.is_empty() => (brand::cover_placeholder(cx.pal, side, r), true),
         None => (
             container(icon(Icon::Music, side * 0.3).color(alpha(cx.pal.muted, 0.5)))
                 .center(side)
                 .style(style::filled(cx.pal.card, r))
                 .into(),
-            picture.md5.is_empty(),
+            false,
         ),
     };
     if loaded {

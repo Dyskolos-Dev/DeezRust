@@ -21,6 +21,7 @@ use crate::instance::Instance;
 use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
+use crate::ui::brand::{self, IconVariant};
 use crate::ui::dialog::{Dialog, PlaylistMsg};
 use crate::ui::theme::{self, Pal};
 use crate::ui::{mini, shell};
@@ -311,6 +312,8 @@ pub enum Message {
     Tick(Instant),
     MiniDrag,
     ToggleMini,
+    /// Opens a link in the default browser.
+    OpenUrl(String),
 
     // Backend.
     Backend(BackendEvent),
@@ -784,6 +787,7 @@ pub fn main_window_settings() -> window::Settings {
         min_size: Some(Size::new(960.0, 620.0)),
         // [`Message::CloseRequested`] decides.
         exit_on_close_request: false,
+        icon: brand::window_icon(IconVariant::Signature),
         ..window::Settings::default()
     }
 }
@@ -794,6 +798,7 @@ pub fn mini_window_settings() -> window::Settings {
         resizable: false,
         decorations: false,
         level: window::Level::AlwaysOnTop,
+        icon: brand::window_icon(IconVariant::Signature),
         position: window::Position::SpecificWith(|window, monitor| {
             iced::Point::new(
                 monitor.width - window.width - 24.0,

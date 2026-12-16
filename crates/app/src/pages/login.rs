@@ -1,7 +1,8 @@
 //! Login screen: "Se connecter avec Deezer" or paste an ARL.
 use crate::app::{Ctx, Element, LoginForm, LoginMsg, Message};
+use crate::ui::brand;
 use crate::ui::style;
-use crate::ui::theme::{alpha, radius, size, space, BLACK, SEMIBOLD};
+use crate::ui::theme::{alpha, radius, size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::wide;
 use crate::ui::widgets::icons::{icon, Icon};
 use iced::widget::{column, container, row, rule, text, text_input};
@@ -27,8 +28,7 @@ pub fn view<'a>(cx: &Ctx<'a>, form: &'a LoginForm) -> Element<'a> {
     .align_y(Alignment::Center);
     let mut card = column![
         column![
-            icon(Icon::AudioLines, 44.0).color(pal.accent),
-            text(cx.t("login.title")).size(size::H1).font(BLACK),
+            brand::hero(pal),
             text(cx.t("login.subtitle"))
                 .size(size::BODY)
                 .color(pal.muted)
@@ -100,6 +100,7 @@ pub fn view<'a>(cx: &Ctx<'a>, form: &'a LoginForm) -> Element<'a> {
                 .padding(space::XXL + 8.0)
                 .style(style::elevated(pal)),
             container(disclaimer).max_width(460),
+            brand::credits(pal),
         ]
         .spacing(space::XL)
         .align_x(Alignment::Center),

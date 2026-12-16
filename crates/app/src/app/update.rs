@@ -370,6 +370,12 @@ impl App {
                 self.toast(ToastKind::Success, self.i18n.t("toast.link_copied"));
                 iced::clipboard::write(link)
             }
+            Message::OpenUrl(url) => {
+                if let Err(e) = open::that_detached(&url) {
+                    tracing::warn!("could not open {url}: {e}");
+                }
+                Task::none()
+            }
             Message::Done(result) => {
                 if let Err(e) = result {
                     self.error(e);
