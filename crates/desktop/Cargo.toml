@@ -9,6 +9,8 @@ dz-core.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# Decodes the embedded logo PNGs (same version as the rest of the tree).
+png = "0.17"
 # Pure IPC client (Windows named pipe / unix socket): builds everywhere.
 discord-rich-presence = "1.1"
 

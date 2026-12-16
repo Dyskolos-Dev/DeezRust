@@ -177,7 +177,6 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("login.or", "or"),
     ("login.paste_arl", "Paste an ARL"),
     ("login.subtitle", "Log in to find your music."),
-    ("login.title", "Welcome to DeezRust"),
     (
         "login.window_failed",
         "The login window could not open: {error}. You can paste an ARL instead.",

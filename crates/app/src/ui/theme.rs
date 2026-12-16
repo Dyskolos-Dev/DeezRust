@@ -147,13 +147,15 @@ impl Pal {
 
 /// Preset accents offered in the settings.
 pub const ACCENTS: &[&str] = &[
-    "#A238FF", "#EF5466", "#3B82F6", "#14B8A6", "#22C55E", "#F97316", "#EAB308", "#EC4899",
+    "#FF4F1F", "#A238FF", "#EF5466", "#3B82F6", "#14B8A6", "#22C55E", "#F97316", "#EAB308",
+    "#EC4899",
 ];
 
+/// Rouille, the logo's colour (the default of `Appearance.accent`).
 pub const DEFAULT_ACCENT: Color = Color {
-    r: 0xA2 as f32 / 255.0,
-    g: 0x38 as f32 / 255.0,
-    b: 0xFF as f32 / 255.0,
+    r: 1.0,
+    g: 0x4F as f32 / 255.0,
+    b: 0x1F as f32 / 255.0,
     a: 1.0,
 };
 
@@ -264,7 +266,7 @@ mod tests {
         assert_eq!(to_hex(parse_hex("14b8a6").unwrap()), "#14B8A6");
         assert!(parse_hex("#12345").is_none());
         assert!(parse_hex("zzzzzz").is_none());
-        assert_eq!(to_hex(DEFAULT_ACCENT), "#A238FF");
+        assert_eq!(to_hex(DEFAULT_ACCENT), "#FF4F1F");
     }
 
     #[test]

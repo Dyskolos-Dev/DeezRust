@@ -24,9 +24,15 @@ async-trait = "0.1"
 iced = { version = "0.14", features = ["image", "svg", "tokio", "advanced"] }
 lucide-icons = "1.92"
 sys-locale = "0.3"
+# Opens links in the default browser.
+open = "5"
 rfd = "0.15"
 # Same decoder as iced's `image` feature.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+# The icon and the version info of deezrust.exe (build.rs).
+[target."cfg(windows)".build-dependencies]
+winresource = "0.1"
 
 # The embedded Deezer login window, the protected session file, the single instance and the
 # metered connections.
@@ -44,4 +50,7 @@ windows-sys = { version = "0.101.0", features = [
 
 [dev-dependencies]
 iced_test = "0.14"
+# `cargo run -p deezrust --example gen_brand`: SVG logo -> PNGs and .ico.
+resvg = { version = "0.45", default-features = false }
+ico = "0.4"
 tempfile = "3"

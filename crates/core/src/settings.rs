@@ -50,7 +50,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
-            accent: "#A238FF".into(),
+            accent: "#FF4F1F".into(),
             dynamic_accent: true,
             scale: 1.0,
             compact_lists: false,
@@ -250,6 +250,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"audio":{"volume":0.5}}"#).unwrap();
         assert_eq!(s.audio.volume, 0.5);
         assert!(s.audio.gapless);
-        assert_eq!(s.appearance.accent, "#A238FF");
+        // Rouille, the logo's colour.
+        assert_eq!(s.appearance.accent, "#FF4F1F");
     }
 }

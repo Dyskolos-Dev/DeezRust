@@ -4,6 +4,8 @@
 //! Menu clicks and a left click on the icon arrive as [`DesktopEvent`]s
 //! (`TogglePlayPause`, `Next`, `Previous`, `ShowWindow`, `Quit`).
 //!
+//! The icon is the DeezRust logo, one of the PNG variants of `assets/brand/generated/`.
+//!
 //! Create the [`Tray`] on the UI thread and keep it alive; dropping it removes the icon.
 //! On other platforms it does nothing.
 
@@ -85,49 +87,36 @@ pub fn track_label(track: Option<&Track>, labels: &TrayLabels) -> String {
 
 pub const ICON_SIZE: u32 = 32;
 
-/// The default tray icon, generated in code: a purple disc (#A238FF, the default accent) with a
-/// white play triangle, as RGBA8, [`ICON_SIZE`]² pixels. Edges are anti-aliased.
-pub fn default_icon_rgba() -> Vec<u8> {
-    let size = ICON_SIZE as usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    let centre = (size as f32 - 1.0) / 2.0;
-    let radius = size as f32 / 2.0 - 0.5;
-    // Play triangle (pixel space).
-    let tri = [(12.0f32, 8.5f32), (12.0, 23.5), (24.5, 16.0)];
-    for y in 0..size {
-        for x in 0..size {
-            let (px, py) = (x as f32, y as f32);
-            let dist = ((px - centre).powi(2) + (py - centre).powi(2)).sqrt();
-            let coverage = (radius + 0.5 - dist).clamp(0.0, 1.0);
-            if coverage <= 0.0 {
-                continue;
-            }
-            let in_triangle = point_in_triangle((px, py), tri);
-            let (r, g, b) = if in_triangle {
-                (255, 255, 255)
-            } else {
-                (0xA2, 0x38, 0xFF)
-            };
-            let i = (y * size + x) * 4;
-            rgba[i] = r;
-            rgba[i + 1] = g;
-            rgba[i + 2] = b;
-            rgba[i + 3] = (coverage * 255.0).round() as u8;
-        }
+/// The logo at [`ICON_SIZE`] px, one PNG per icon variant (see `assets/brand/`; regenerate
+/// with `cargo run -p deezrust --example gen_brand`).
+pub const ICON_SIGNATURE_PNG: &[u8] = include_bytes!("../../../assets/brand/generated/icon-32.png");
+pub const ICON_DARK_PNG: &[u8] = include_bytes!("../../../assets/brand/generated/icon-dark-32.png");
+pub const ICON_LIGHT_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/generated/icon-light-32.png");
+pub const ICON_TINTED_PNG: &[u8] =
+    include_bytes!("../../../assets/brand/generated/icon-tinted-32.png");
+
+/// The PNG as straight RGBA8 with its width and height. `None` when it is not an 8-bit RGBA
+/// PNG, which is what the brand assets are.
+pub fn png_to_rgba(png: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+        return None;
     }
-    rgba
+    buf.truncate(info.buffer_size());
+    Some((buf, info.width, info.height))
 }
 
-fn point_in_triangle(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
-    fn side(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
-        (p.0 - b.0) * (a.1 - b.1) - (a.0 - b.0) * (p.1 - b.1)
-    }
-    let d1 = side(p, t[0], t[1]);
-    let d2 = side(p, t[1], t[2]);
-    let d3 = side(p, t[2], t[0]);
-    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(has_neg && has_pos)
+/// The default tray icon: the Signature logo (white glyph on the Rouille squircle) as RGBA8,
+/// [`ICON_SIZE`]² pixels.
+pub fn default_icon_rgba() -> Vec<u8> {
+    png_to_rgba(ICON_SIGNATURE_PNG)
+        .map(|(rgba, ..)| rgba)
+        .expect("the embedded logo is a valid RGBA PNG")
 }
 
 pub use imp::Tray;
@@ -249,6 +238,14 @@ mod imp {
             self.refresh();
         }
 
+        /// Swaps the icon for another PNG (an icon variant: [`ICON_DARK_PNG`], ...).
+        pub fn set_icon_png(&mut self, png: &[u8]) -> Result<(), TrayError> {
+            let err = |e: &dyn std::fmt::Display| TrayError::Platform(e.to_string());
+            let (rgba, w, h) = png_to_rgba(png).ok_or_else(|| err(&"not an RGBA PNG"))?;
+            let icon = Icon::from_rgba(rgba, w, h).map_err(|e| err(&e))?;
+            self.icon.set_icon(Some(icon)).map_err(|e| err(&e))
+        }
+
         /// New (translated) menu texts.
         pub fn set_labels(&mut self, labels: TrayLabels) {
             self.labels = labels;
@@ -299,6 +296,10 @@ mod imp {
 
         pub fn set_now_playing(&mut self, _track: Option<&Track>, _playing: bool) {}
 
+        pub fn set_icon_png(&mut self, _png: &[u8]) -> Result<(), TrayError> {
+            Ok(())
+        }
+
         pub fn set_labels(&mut self, _labels: TrayLabels) {}
     }
 }
@@ -314,12 +315,34 @@ mod tests {
     }
 
     #[test]
-    fn default_icon_is_a_purple_disc_with_a_white_triangle() {
+    fn default_icon_is_the_logo() {
         let rgba = default_icon_rgba();
         assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-        assert_eq!(pixel(&rgba, 0, 0)[3], 0, "corner is transparent");
-        assert_eq!(pixel(&rgba, 6, 16), [0xA2, 0x38, 0xFF, 255]);
-        assert_eq!(pixel(&rgba, 16, 16), [255, 255, 255, 255]);
+        assert_eq!(
+            pixel(&rgba, 0, 0)[3],
+            0,
+            "the squircle's corner is transparent"
+        );
+        assert_eq!(pixel(&rgba, 3, 16), [0xFF, 0x4F, 0x1F, 255], "Rouille");
+        assert!(
+            (0..ICON_SIZE as usize).any(|x| pixel(&rgba, x, 16) == [255, 255, 255, 255]),
+            "the white glyph crosses the middle row"
+        );
+    }
+
+    #[test]
+    fn every_variant_is_a_square_rgba_png() {
+        for png in [
+            ICON_SIGNATURE_PNG,
+            ICON_DARK_PNG,
+            ICON_LIGHT_PNG,
+            ICON_TINTED_PNG,
+        ] {
+            let (rgba, w, h) = png_to_rgba(png).expect("RGBA PNG");
+            assert_eq!((w, h), (ICON_SIZE, ICON_SIZE));
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+        }
+        assert!(png_to_rgba(b"not a png").is_none());
     }
 
     #[test]

@@ -86,6 +86,9 @@ fn show(track: &Track, app_id: Option<&str>) {
     let (title, body) = toast_text(track);
     let mut toast = notify_rust::Notification::new();
     toast.summary(&title).body(&body);
+    if let Some(logo) = logo_file() {
+        toast.image_path(&logo.to_string_lossy());
+    }
     if let Some(id) = app_id {
         toast.app_id(id);
     }
@@ -93,6 +96,23 @@ fn show(track: &Track, app_id: Option<&str>) {
         tracing::debug!("toast failed: {e}");
     }
 }
+
+/// The logo as a file (toasts only take a path), written to the cache folder once.
+#[cfg(windows)]
+fn logo_file() -> Option<std::path::PathBuf> {
+    static LOGO: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        let dir = dz_core::paths::cache_dir().join("brand");
+        let file = dir.join("icon-256.png");
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&file, LOGO_PNG).ok()?;
+        Some(file)
+    })
+    .clone()
+}
+
+#[cfg(windows)]
+const LOGO_PNG: &[u8] = include_bytes!("../../../assets/brand/generated/icon-256.png");
 
 #[cfg(not(windows))]
 fn show(_track: &Track, _app_id: Option<&str>) {}

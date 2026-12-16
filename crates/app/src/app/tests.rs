@@ -438,7 +438,7 @@ async fn settings_round_trip() {
 async fn accent_field_accepts_only_valid_colours() {
     let mut app = logged_in(Settings::default()).await;
     send(&mut app, Message::AccentInput("#12".into())).await;
-    assert_eq!(app.settings.appearance.accent, "#A238FF");
+    assert_eq!(app.settings.appearance.accent, "#FF4F1F");
     assert_eq!(app.accent_input, "#12");
     send(&mut app, Message::AccentInput("#123456".into())).await;
     assert_eq!(app.settings.appearance.accent, "#123456");

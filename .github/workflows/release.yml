@@ -36,6 +36,13 @@ jobs:
       - name: Build deezrust (release)
         run: cargo build -p deezrust --release
 
+      - name: Check the exe carries its version info and the committed logo is there
+        shell: pwsh
+        run: |
+          $info = (Get-Item target\release\deezrust.exe).VersionInfo
+          if ($info.ProductName -ne 'DeezRust' -or $info.CompanyName -ne 'Dyskolos_') { throw "deezrust.exe has no DeezRust version info (build.rs)" }
+          if (-not (Test-Path assets\brand\generated\deezrust.ico)) { throw "assets/brand/generated/deezrust.ico is missing: run 'cargo run -p deezrust --example gen_brand' and commit it" }
+
       - name: Install Inno Setup if the runner lacks it
         shell: pwsh
         run: |
