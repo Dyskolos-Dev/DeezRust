@@ -9,3 +9,13 @@ dz-core.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# Pure IPC client (Windows named pipe / unix socket): builds everywhere.
+discord-rich-presence = "1.1"
+
+# Everything below talks to Windows APIs; other platforms get no-op fallbacks (see each module).
+[target.'cfg(windows)'.dependencies]
+souvlaki = "0.9"
+tray-icon = "0.28"
+global-hotkey = "0.11"
+notify-rust = "4.19"
+winreg = "0.56"
