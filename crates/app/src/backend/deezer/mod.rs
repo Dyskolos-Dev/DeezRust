@@ -469,6 +469,23 @@ impl DeezerBackend {
         Ok(backend)
     }
 
+    /// For `examples/showcase.rs`: the account of the saved session, without sound or update
+    /// checks; pictures, offline library and update files of its own in `scratch`.
+    #[doc(hidden)]
+    #[allow(dead_code, reason = "used by examples/showcase.rs only")]
+    pub fn showcase(mut settings: Settings, scratch: &std::path::Path) -> anyhow::Result<Self> {
+        settings.downloads.folder = Some(scratch.join("offline"));
+        let folders = Folders {
+            session: SessionStore::default_path(),
+            pictures: scratch.join("pictures"),
+            offline_key: scratch.join("offline-key"),
+            updates: scratch.join("updates"),
+            config: scratch.join("config"),
+        };
+        let output = OutputKind::Null(dz_player::NullOutput::default());
+        Self::build(settings, folders, output)
+    }
+
     fn build(settings: Settings, folders: Folders, output: OutputKind) -> anyhow::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
