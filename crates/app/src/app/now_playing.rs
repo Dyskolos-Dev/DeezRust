@@ -13,6 +13,8 @@ const CROSSFADE: Duration = Duration::from_millis(900);
 const IDLE: Duration = Duration::from_secs(3);
 /// …fading out for this long.
 const HIDE: Duration = Duration::from_millis(500);
+/// The "up next" panel sliding in or out.
+const SLIDE: Duration = Duration::from_millis(260);
 
 /// What the main area of the full-screen player shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +33,12 @@ pub enum FsMsg {
     /// The window fills the screen, or goes back to a window.
     ToggleOs,
     View(FsView),
+    /// The queue button: shows or hides "up next".
     ToggleUpNext,
+    /// Shows (`true`) or hides "up next".
+    UpNext(bool),
+    /// The mouse came over (`true`) or left "up next": over it, the panel stays.
+    OverUpNext(bool),
     /// The mouse moved over the player: the controls come back.
     Motion,
     /// A backdrop is ready (`None`: it could not be made).
@@ -62,8 +69,12 @@ impl Layer {
 
 pub struct FullScreen {
     pub view: FsView,
-    /// The "up next" list is shown.
+    /// The "up next" panel is shown (or sliding in).
     pub up_next: bool,
+    /// When "up next" last slid in or out (`None`: it has not moved since the player opened).
+    pub up_next_moved: Option<Instant>,
+    /// The mouse is over "up next".
+    pub over_up_next: bool,
     /// The window fills the screen.
     pub os: bool,
     pub opened: Instant,
@@ -87,10 +98,12 @@ fn ease_out(t: f32) -> f32 {
 }
 
 impl FullScreen {
-    fn new(now: Instant, os: bool) -> Self {
+    fn new(now: Instant, os: bool, up_next: bool) -> Self {
         Self {
             view: FsView::Cover,
-            up_next: true,
+            up_next,
+            up_next_moved: None,
+            over_up_next: false,
             os,
             opened: now,
             closing: None,
@@ -129,6 +142,43 @@ impl FullScreen {
         }
     }
 
+    /// How far "up next" has slid in: 0 hidden, 1 in place.
+    pub fn up_next_shown(&self, animations: bool) -> f32 {
+        let t = match self.up_next_moved {
+            Some(since) if animations => ease_out(progress(since, SLIDE, self.now)),
+            _ => 1.0,
+        };
+        if self.up_next {
+            t
+        } else {
+            1.0 - t
+        }
+    }
+
+    /// How much "up next" shows through the idle fade: while the mouse is over it, it stays.
+    pub fn up_next_controls(&self, animations: bool) -> f32 {
+        if self.over_up_next && self.up_next {
+            1.0
+        } else {
+            self.controls(animations)
+        }
+    }
+
+    fn show_up_next(&mut self, show: bool, now: Instant) {
+        if self.up_next == show {
+            return;
+        }
+        // Turning back halfway goes on from where it is.
+        let shown = self.up_next_shown(true);
+        let done = if show { shown } else { 1.0 - shown };
+        self.up_next = show;
+        self.up_next_moved = Some(now - SLIDE.mul_f32(1.0 - (1.0 - done).cbrt().min(1.0)));
+        self.now = self.now.max(now);
+        if !show {
+            self.over_up_next = false;
+        }
+    }
+
     /// The backdrop fading out, and how far the new one has come over it.
     pub fn crossfade(&self, animations: bool) -> Option<(&Layer, f32)> {
         let (layer, since) = self.previous.as_ref()?;
@@ -145,6 +195,9 @@ impl FullScreen {
         self.closing.is_some()
             || self.shown(true) < 1.0
             || self.crossfade(true).is_some()
+            || self
+                .up_next_moved
+                .is_some_and(|since| progress(since, SLIDE, self.now) < 1.0)
             || (controls > 0.0 && controls < 1.0)
     }
 
@@ -179,8 +232,17 @@ impl App {
                 self.fetch_lyrics()
             }
             FsMsg::ToggleUpNext => {
+                let show = !self.full_screen.as_ref().is_some_and(|fs| fs.up_next);
+                self.show_up_next(show, now);
+                Task::none()
+            }
+            FsMsg::UpNext(show) => {
+                self.show_up_next(show, now);
+                Task::none()
+            }
+            FsMsg::OverUpNext(over) => {
                 if let Some(fs) = &mut self.full_screen {
-                    fs.up_next = !fs.up_next;
+                    fs.over_up_next = over && fs.up_next;
                 }
                 Task::none()
             }
@@ -198,9 +260,27 @@ impl App {
         }
     }
 
+    /// Shows or hides "up next", and remembers it for the next time the player opens.
+    fn show_up_next(&mut self, show: bool, now: Instant) {
+        self.up_next_open = show;
+        if let Some(fs) = &mut self.full_screen {
+            fs.show_up_next(show, now);
+        }
+    }
+
+    /// Esc: hides "up next" when it is shown, else leaves the player.
+    pub(super) fn full_screen_escape(&mut self) -> Task<Message> {
+        match &self.full_screen {
+            Some(fs) if fs.closing.is_none() && fs.up_next => {
+                self.update(Message::FullScreen(FsMsg::UpNext(false)))
+            }
+            _ => self.update(Message::FullScreen(FsMsg::Close)),
+        }
+    }
+
     fn open_full_screen(&mut self, os: bool) -> Task<Message> {
         let now = Instant::now();
-        let mut fs = FullScreen::new(now, os);
+        let mut fs = FullScreen::new(now, os, self.up_next_open);
         match self.full_screen.take() {
             // Already open: only the window can still change.
             Some(mut open) if open.closing.is_none() => {
@@ -219,7 +299,7 @@ impl App {
                 fs.opened = now - OPEN.mul_f32(1.0 - (1.0 - shown).cbrt().min(1.0));
                 fs.backdrop = old.backdrop;
                 fs.view = old.view;
-                fs.up_next = old.up_next;
+                fs.up_next_moved = old.up_next_moved;
             }
             None => {}
         }

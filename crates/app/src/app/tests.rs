@@ -72,9 +72,14 @@ async fn logged_in(settings: Settings) -> App {
 
 /// Draws the window as a screen would, until every picture that comes into view has loaded.
 async fn show(app: &mut App) -> usize {
+    show_at(app, main_window_settings().size).await
+}
+
+/// [`show`], the window `size` large.
+async fn show_at(app: &mut App, size: Size) -> usize {
     let mut loaded = 0;
     for _ in 0..4 {
-        let mut ui = simulate(app);
+        let mut ui = simulate_at(app, size);
         let frame = window::Event::RedrawRequested(Instant::now());
         ui.simulate([iced::Event::Window(frame)]);
         let wanted: Vec<_> = ui
@@ -245,6 +250,10 @@ async fn every_page_renders() {
         app.dialog = None;
         open_full_screen(&mut app).await;
         screens.draw(&app, &format!("{look}-fullscreen-cover"));
+        show_up_next(&mut app, true).await;
+        show(&mut app).await;
+        screens.draw(&app, &format!("{look}-fullscreen-next"));
+        show_up_next(&mut app, false).await;
         send(&mut app, Message::FullScreen(FsMsg::View(FsView::Lyrics))).await;
         screens.draw(&app, &format!("{look}-fullscreen-lyrics"));
         send(&mut app, Message::FullScreen(FsMsg::Close)).await;
@@ -267,6 +276,16 @@ fn simulate(app: &App) -> Simulator<'_, Message> {
         ..iced::Settings::default()
     };
     let size = main_window_settings().size;
+    Simulator::with_size(settings, size, app.view(app.main_window.unwrap()))
+}
+
+/// [`simulate`], the window `size` large, the icons drawn.
+fn simulate_at(app: &App, size: Size) -> Simulator<'_, Message> {
+    let settings = iced::Settings {
+        fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
+        default_font: theme::FONT,
+        ..iced::Settings::default()
+    };
     Simulator::with_size(settings, size, app.view(app.main_window.unwrap()))
 }
 
@@ -1043,6 +1062,15 @@ async fn open_full_screen(app: &mut App) {
     send(app, Message::Tick(opened + Duration::from_secs(1))).await;
 }
 
+/// Shows or hides "up next", and lets it finish sliding.
+async fn show_up_next(app: &mut App, shown: bool) {
+    send(app, Message::FullScreen(FsMsg::UpNext(shown))).await;
+    let now = Instant::now() + Duration::from_secs(1);
+    // The mouse moves meanwhile: the controls stay.
+    app.full_screen.as_mut().unwrap().moved = now;
+    send(app, Message::Tick(now)).await;
+}
+
 #[tokio::test]
 async fn the_full_screen_player_builds_on_mock_data() {
     use keyboard::key::Named;
@@ -1064,13 +1092,32 @@ async fn the_full_screen_player_builds_on_mock_data() {
     );
     assert!(matches!(&fs.backdrop, Layer::Blur(md5, _) if *md5 == track.album.cover.md5));
 
-    // The window's own parts are hidden; the track, its controls and what comes next show.
+    // The window's own parts are hidden; the track and its controls show, "up next" not yet.
     let mut ui = simulate(&app);
     assert!(ui.find("Home").is_err(), "no sidebar");
     assert!(ui.find(track.album.title.as_str()).is_ok());
+    assert!(!fs.up_next);
+    assert!(ui.find("Next up").is_err(), "hidden until asked for");
+    drop(ui);
+
+    // The queue button shows it: every track after this one, not only a few.
+    send(&mut app, Message::FullScreen(FsMsg::ToggleUpNext)).await;
+    let fs = app.full_screen.as_ref().unwrap();
+    assert!(
+        fs.up_next && fs.up_next_shown(animations) < 1.0,
+        "it slides in"
+    );
+    show_up_next(&mut app, true).await;
+    assert_eq!(
+        app.full_screen.as_ref().unwrap().up_next_shown(animations),
+        1.0
+    );
+    let mut ui = simulate(&app);
     assert!(ui.find("Next up").is_ok());
     let next: Vec<_> = app.up_next(crate::ui::now_playing::UP_NEXT).collect();
-    assert_eq!(next.len(), 5);
+    let start = app.playback.index.unwrap() + 1;
+    assert_eq!(next.len(), app.playback.queue.len() - start);
+    assert!(next.len() > 5, "the mock queue is long enough to tell");
     for (_, t) in &next {
         ui.find(crate::ui::widgets::ellipsize(&t.title, 28).as_str())
             .expect("listed in up next");
@@ -1103,9 +1150,15 @@ async fn the_full_screen_player_builds_on_mock_data() {
         .unwrap()
         .visible_bounds()
         .unwrap();
-    let height = main_window_settings().size.height;
+    // In the cover's place, in the middle of the window's width.
+    let window = main_window_settings().size;
+    let (side, top) = crate::ui::now_playing::placement(window);
     assert!(
-        (line.center_y() - height / 2.0).abs() < 60.0,
+        (line.center_y() - (top + side / 2.0)).abs() < 40.0,
+        "{line:?} is not in the middle of the lyrics"
+    );
+    assert!(
+        (line.center_x() - window.width / 2.0).abs() < 2.0,
         "{line:?} is not centred"
     );
     // A click on another line goes there.
@@ -1123,6 +1176,14 @@ async fn the_full_screen_player_builds_on_mock_data() {
     assert_eq!(app.full_screen.as_ref().unwrap().controls(animations), 0.0);
     let mut ui = simulate(&app);
     assert!(ui.find("Next up").is_err(), "hidden with the controls");
+    drop(ui);
+    // Unless the mouse rests on it.
+    send(&mut app, Message::FullScreen(FsMsg::OverUpNext(true))).await;
+    let mut ui = simulate(&app);
+    assert!(ui.find("Next up").is_ok(), "the mouse is over it");
+    drop(ui);
+    send(&mut app, Message::FullScreen(FsMsg::OverUpNext(false))).await;
+    let mut ui = simulate(&app);
     ui.point_at(iced::Point::new(400.0, 400.0));
     ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
         position: iced::Point::new(410.0, 400.0),
@@ -1134,7 +1195,11 @@ async fn the_full_screen_player_builds_on_mock_data() {
     send(&mut app, Message::FullScreen(FsMsg::Motion)).await;
     assert_eq!(app.full_screen.as_ref().unwrap().controls(animations), 1.0);
 
-    // Esc leaves, fading out.
+    // Esc hides "up next" first, then leaves, fading out.
+    send(&mut app, key(Key::Named(Named::Escape), Modifiers::empty())).await;
+    let fs = app.full_screen.as_ref().unwrap();
+    assert!(!fs.up_next && fs.closing.is_none(), "only up next goes");
+    assert!(!app.up_next_open);
     send(&mut app, key(Key::Named(Named::Escape), Modifiers::empty())).await;
     let fs = app.full_screen.as_ref().expect("still fading out");
     assert!(fs.closing.is_some() && !fs.os);
@@ -1148,17 +1213,126 @@ async fn the_full_screen_player_builds_on_mock_data() {
     // Opened from the player bar, an artist link closes it and goes there.
     send(&mut app, Message::FullScreen(FsMsg::Open(false))).await;
     assert!(!app.full_screen.as_ref().unwrap().os);
+    assert!(!app.full_screen.as_ref().unwrap().up_next, "as it was left");
+    send(&mut app, Message::FullScreen(FsMsg::ToggleUpNext)).await;
     let artist = track.artists[0].clone();
     send(&mut app, Message::Navigate(Route::Artist(artist.id))).await;
     assert!(app.full_screen.as_ref().unwrap().closing.is_some());
     assert_eq!(app.history.current(), &Route::Artist(artist.id));
 
-    // Without animations, it comes and goes at once.
+    // Without animations, it comes and goes at once; "up next" is still out, as it was left.
     app.settings.appearance.animations = false;
     send(&mut app, key(Key::Named(Named::F11), Modifiers::empty())).await;
     assert!(app.full_screen.as_ref().unwrap().covers(false));
+    assert!(app.full_screen.as_ref().unwrap().up_next);
+    assert_eq!(app.full_screen.as_ref().unwrap().up_next_shown(false), 1.0);
     send(&mut app, key(Key::Named(Named::F11), Modifiers::empty())).await;
     assert!(app.full_screen.is_none());
+}
+
+#[tokio::test]
+async fn the_full_screen_player_is_centred_at_any_size() {
+    use crate::ui::now_playing::{placement, BELOW, SEEK_WIDTH, SIDE, TOP};
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    open_full_screen(&mut app).await;
+    let track = app.playback.track.clone().unwrap();
+    send(&mut app, Message::FullScreen(FsMsg::View(FsView::Lyrics))).await;
+    let lyrics = app.lyrics[&track.id].get().unwrap().clone().unwrap();
+    let current = 2;
+    send(
+        &mut app,
+        Message::Backend(BackendEvent::Player(PlayerEvent::Position {
+            position_ms: lyrics.synced[current].start_ms,
+            duration_ms: 200_000,
+        })),
+    )
+    .await;
+    assert_eq!(app.current_lyric_line(), Some(current));
+    send(&mut app, Message::FullScreen(FsMsg::View(FsView::Cover))).await;
+    let png_dir = std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from);
+    let theme = app.theme(app.main_window.unwrap());
+    for size in [
+        Size::new(900.0, 600.0),
+        Size::new(1280.0, 720.0),
+        Size::new(1920.0, 1080.0),
+        Size::new(3840.0, 2160.0),
+    ] {
+        let name = format!("fullscreen-{}x{}", size.width, size.height);
+        // The cover takes about half the height, and all of the column fits.
+        let (side, top) = placement(size);
+        let share = side / size.height;
+        if size.height >= 720.0 {
+            assert!((0.45..=0.55).contains(&share), "{name}: {share}");
+        }
+        assert!(top >= TOP && top + side + BELOW <= size.height, "{name}");
+        if size.height >= 1080.0 {
+            let below = size.height - top - side - BELOW;
+            assert!((below - top).abs() <= 1.0, "{name}: centred, {top} {below}");
+        }
+
+        // The title is in the middle of the width, under the cover.
+        let title = |app: &App| {
+            let mut ui = simulate_at(app, size);
+            let bounds = ui.find(track.title.as_str()).unwrap().visible_bounds();
+            bounds.unwrap()
+        };
+        let snapshot = |app: &App, what: &str| {
+            if let Some(dir) = &png_dir {
+                let mut ui = simulate_at(app, size);
+                ui.point_at(iced::Point::new(size.width / 2.0, size.height - 20.0));
+                let snapshot = ui.snapshot(&theme).expect("the view draws");
+                snapshot
+                    .matches_image(dir.join(format!("{name}-{what}")))
+                    .expect("the PNG is written");
+            }
+        };
+        show_at(&mut app, size).await;
+        let alone = title(&app);
+        assert!(
+            (alone.center_x() - size.width / 2.0).abs() < 1.0,
+            "{name}: {alone:?}"
+        );
+        assert!(
+            alone.y > top + side && alone.y < top + side + 60.0,
+            "{name}: {alone:?}"
+        );
+        snapshot(&app, "cover");
+
+        // "Up next" comes over the right side; the column does not move.
+        show_up_next(&mut app, true).await;
+        show_at(&mut app, size).await;
+        assert_eq!(title(&app), alone, "{name}: the column moved");
+        let mut ui = simulate_at(&app, size);
+        let heading = ui.find("Next up").unwrap().visible_bounds().unwrap();
+        assert!(heading.x > size.width - SIDE - 20.0, "{name}: {heading:?}");
+        drop(ui);
+        snapshot(&app, "next");
+
+        // The lyrics take the cover's place, in the middle; the rest stays.
+        send(&mut app, Message::FullScreen(FsMsg::View(FsView::Lyrics))).await;
+        show_up_next(&mut app, false).await;
+        assert_eq!(title(&app), alone, "{name}: the column moved");
+        let mut ui = simulate_at(&app, size);
+        let line = ui.find(lyrics.synced[current].text.as_str()).unwrap();
+        let line = line.visible_bounds().unwrap();
+        assert!(
+            (line.center_x() - size.width / 2.0).abs() < 1.0,
+            "{name}: {line:?}"
+        );
+        assert!(
+            (line.center_y() - (top + side / 2.0)).abs() < 40.0,
+            "{name}: {line:?}"
+        );
+        drop(ui);
+        snapshot(&app, "lyrics");
+        send(&mut app, Message::FullScreen(FsMsg::View(FsView::Cover))).await;
+    }
+    // The seek bar is bounded.
+    assert!((600.0..=720.0).contains(&SEEK_WIDTH));
 }
 
 #[tokio::test]
