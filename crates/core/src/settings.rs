@@ -67,6 +67,7 @@ pub struct Audio {
     /// 0.0..=1.0
     pub volume: f32,
     pub streaming_quality: AudioQuality,
+    /// FLAC by default; downloads fall back to the best quality the account allows.
     pub download_quality: AudioQuality,
     pub normalize: bool,
     pub gapless: bool,
@@ -83,7 +84,7 @@ impl Default for Audio {
             output_device: None,
             volume: 0.8,
             streaming_quality: AudioQuality::Mp3_320,
-            download_quality: AudioQuality::Mp3_320,
+            download_quality: AudioQuality::Flac,
             normalize: true,
             gapless: true,
             crossfade_secs: 0.0,
