@@ -1,0 +1,11 @@
+[package]
+name = "dz-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dz-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

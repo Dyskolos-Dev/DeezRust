@@ -1,0 +1,19 @@
+[package]
+name = "deezrust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "deezrust"
+path = "src/main.rs"
+
+[dependencies]
+dz-core.workspace = true
+dz-deezer.workspace = true
+dz-player.workspace = true
+dz-offline.workspace = true
+dz-desktop.workspace = true
+dz-updater.workspace = true
+anyhow.workspace = true
+tracing.workspace = true

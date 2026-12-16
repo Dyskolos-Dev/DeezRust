@@ -1,0 +1,3 @@
+/target
+# Cargo.lock is committed once the parallel crate work has landed (avoids lockfile merge conflicts).
+Cargo.lock

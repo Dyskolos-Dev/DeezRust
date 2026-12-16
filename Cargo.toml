@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/Dyskolos-Dev/DeezRust"
+
+# Shared, stable dependencies. Crates add their own specific deps in their own Cargo.toml.
+[workspace.dependencies]
+dz-core = { path = "crates/core" }
+dz-deezer = { path = "crates/deezer" }
+dz-player = { path = "crates/player" }
+dz-offline = { path = "crates/offline" }
+dz-desktop = { path = "crates/desktop" }
+dz-updater = { path = "crates/updater" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
