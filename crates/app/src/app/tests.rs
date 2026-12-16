@@ -1,0 +1,584 @@
+//! Drives the whole app on the mock backend: tasks run for real, views are built and drawn by
+//! iced's headless renderer.
+//!
+//! `DEEZRUST_SNAPSHOTS=<dir> cargo test -p deezrust every_page_renders` also writes each screen
+//! as a PNG there, to look at the UI without clicking through it.
+use super::*;
+use crate::backend::{DownloadState, PlayerEvent};
+use dz_core::settings::{Language, ThemeMode, UpdateChannel};
+use dz_core::AudioQuality;
+use iced::advanced::renderer::Headless;
+use iced::futures::StreamExt;
+use iced_test::runtime::{task, user_interface, Action, UserInterface};
+use iced_test::Simulator;
+
+/// Runs a task to its end, feeding its messages back into the app.
+async fn settle(app: &mut App, first: Task<Message>) {
+    let mut tasks = vec![first];
+    while let Some(task) = tasks.pop() {
+        let Some(mut stream) = task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = stream.next().await {
+            if let Action::Output(message) = action {
+                tasks.push(app.update(message));
+            }
+        }
+    }
+}
+
+async fn send(app: &mut App, message: Message) {
+    let task = app.update(message);
+    settle(app, task).await;
+}
+
+/// Reads what the backend pushed: the snapshot a new subscriber gets is always up to date.
+async fn sync(app: &mut App) {
+    let mut events = app.backend.events();
+    while let Some(event) = events.next().await {
+        let last = matches!(event, BackendEvent::Downloads(_));
+        send(app, Message::Backend(event)).await;
+        if last {
+            return;
+        }
+    }
+}
+
+fn new_app(settings: Settings) -> App {
+    let mut app = App::new(
+        BackendHandle::new(MockBackend::new(Duration::ZERO)),
+        settings,
+        false,
+    );
+    app.main_window = Some(window::Id::unique());
+    app
+}
+
+async fn logged_in(settings: Settings) -> App {
+    let mut app = new_app(settings);
+    let restored = app.backend.restore_session().await;
+    send(&mut app, Message::SessionRestored(restored)).await;
+    let devices = app.backend.output_devices().await;
+    send(
+        &mut app,
+        Message::Loaded(Box::new(Loaded::Devices(devices))),
+    )
+    .await;
+    sync(&mut app).await;
+    app
+}
+
+/// Draws screens headlessly. One renderer serves them all: setting one up is slow.
+struct Screens {
+    renderer: iced::Renderer,
+    png_dir: Option<PathBuf>,
+}
+
+impl Screens {
+    async fn new() -> Self {
+        Self {
+            renderer: <iced::Renderer as Headless>::new(theme::FONT, 16.into(), None)
+                .await
+                .expect("a headless renderer"),
+            png_dir: std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from),
+        }
+    }
+
+    fn draw(&mut self, app: &App, name: &str) {
+        let window = app.main_window.unwrap();
+        self.draw_window(app, name, window, main_window_settings().size);
+    }
+
+    fn draw_window(&mut self, app: &App, name: &str, window: window::Id, size: Size) {
+        let theme = app.theme(window);
+        if let Some(dir) = &self.png_dir {
+            let settings = iced::Settings {
+                fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
+                default_font: theme::FONT,
+                ..iced::Settings::default()
+            };
+            let mut ui = Simulator::with_size(settings, size, app.view(window));
+            let snapshot = ui.snapshot(&theme).expect("the view draws");
+            snapshot
+                .matches_image(dir.join(name))
+                .expect("the PNG is written");
+            return;
+        }
+        let mut ui = UserInterface::build(
+            app.view(window),
+            size,
+            user_interface::Cache::default(),
+            &mut self.renderer,
+        );
+        let style = iced::advanced::renderer::Style {
+            text_color: app.pal().text,
+        };
+        let cursor = iced::mouse::Cursor::Available(iced::Point::new(700.0, 300.0));
+        ui.draw(&mut self.renderer, &theme, &style, cursor);
+    }
+}
+
+fn routes() -> Vec<(&'static str, Route)> {
+    vec![
+        ("home", Route::Home),
+        ("explore", Route::Explore),
+        ("search", Route::Search),
+        ("favourites", Route::Favourites),
+        ("playlists", Route::Playlists),
+        ("albums", Route::Albums),
+        ("artists", Route::Artists),
+        ("podcasts", Route::Podcasts),
+        ("downloaded", Route::Downloaded),
+        ("downloads", Route::Downloads),
+        ("settings", Route::Settings),
+        ("album", Route::Album(2_000)),
+        ("artist", Route::Artist(1_000)),
+        ("playlist", Route::Playlist(3_001)),
+        ("podcast", Route::Podcast(4_000)),
+    ]
+}
+
+#[tokio::test]
+async fn every_page_renders() {
+    let mut screens = Screens::new().await;
+    for (look, theme, language) in [
+        ("dark-fr", ThemeMode::Dark, Language::French),
+        ("light-en", ThemeMode::Light, Language::English),
+    ] {
+        let mut settings = Settings::default();
+        settings.appearance.theme = theme;
+        settings.appearance.compact_lists = theme == ThemeMode::Light;
+        settings.language = language;
+
+        let mut app = new_app(settings.clone());
+        screens.draw(&app, &format!("{look}-restoring"));
+        app.session = Session::LoggedOut(LoginForm {
+            error: Some("…".into()),
+            ..LoginForm::default()
+        });
+        screens.draw(&app, &format!("{look}-login"));
+
+        let mut app = logged_in(settings).await;
+        app.history = History::default();
+        for (name, route) in routes() {
+            // Skeleton first, then the loaded page.
+            let load = app.update(Message::Navigate(route.clone()));
+            screens.draw(&app, &format!("{look}-{name}-loading"));
+            settle(&mut app, load).await;
+            assert_eq!(app.history.current(), &route);
+            assert!(app.images.pending().is_empty(), "{name}: pictures missing");
+            screens.draw(&app, &format!("{look}-{name}"));
+        }
+
+        send(&mut app, Message::Navigate(Route::Settings)).await;
+        for section in SettingsSection::ALL {
+            send(&mut app, Message::SettingsSection(section)).await;
+            screens.draw(&app, &format!("{look}-settings-{section:?}"));
+        }
+
+        send(&mut app, Message::SearchInput("lune".into())).await;
+        for tab in SearchTab::ALL {
+            send(&mut app, Message::SearchTab(tab)).await;
+            screens.draw(&app, &format!("{look}-search-{tab:?}"));
+        }
+        send(&mut app, Message::SearchInput("zzzz".into())).await;
+        screens.draw(&app, &format!("{look}-search-nothing"));
+
+        app.toast(ToastKind::Error, "toast");
+        for panel in [Panel::Queue, Panel::Lyrics] {
+            send(&mut app, Message::TogglePanel(panel)).await;
+            screens.draw(&app, &format!("{look}-panel-{panel:?}"));
+        }
+
+        let mini = window::Id::unique();
+        app.mini_window = Some(mini);
+        let size = mini_window_settings().size;
+        screens.draw_window(&app, &format!("{look}-mini"), mini, size);
+    }
+}
+
+fn simulate(app: &App) -> Simulator<'_, Message> {
+    let settings = iced::Settings {
+        default_font: theme::FONT,
+        ..iced::Settings::default()
+    };
+    let size = main_window_settings().size;
+    Simulator::with_size(settings, size, app.view(app.main_window.unwrap()))
+}
+
+fn press(button: iced::mouse::Button) -> [iced::Event; 2] {
+    use iced::mouse::Event::{ButtonPressed, ButtonReleased};
+    [ButtonPressed(button), ButtonReleased(button)].map(iced::Event::Mouse)
+}
+
+#[tokio::test]
+async fn the_wheel_scrolls_the_page_through_a_carousel() {
+    let app = logged_in(Settings::default()).await;
+    let mut ui = simulate(&app);
+    let card = ui.find("Flow").unwrap().visible_bounds().unwrap();
+    ui.point_at(card.center());
+    // As in a real window, the first frame is drawn before the wheel turns.
+    let frame = window::Event::RedrawRequested(Instant::now());
+    ui.simulate([iced::Event::Window(frame)]);
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -2.0 },
+    })]);
+    let scrolled = ui
+        .into_messages()
+        .any(|m| matches!(m, Message::Scrolled(y) if y > 0.0));
+    assert!(scrolled);
+}
+
+#[tokio::test]
+async fn track_menu_opens_on_right_click_and_acts_once() {
+    let settings = Settings {
+        language: Language::French,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    send(&mut app, Message::Navigate(Route::Album(2_000))).await;
+    let track = app.albums[&2_000].get().unwrap().tracks[1].clone();
+
+    let mut ui = simulate(&app);
+    assert!(ui.find("Lire ensuite").is_err());
+    let row = ui
+        .find(track.title.as_str())
+        .unwrap()
+        .visible_bounds()
+        .unwrap();
+    ui.point_at(row.center());
+    ui.simulate(press(iced::mouse::Button::Right));
+    ui.click("Lire ensuite").expect("the menu is open");
+    assert!(ui.find("Lire ensuite").is_err(), "a choice closes the menu");
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Player(PlayerCommand::PlayNext(tracks))] if tracks == &[track]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn links_in_a_row_do_not_play_the_track() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Playlist(3_001))).await;
+    let album = app.playlists[&3_001].get().unwrap().tracks[1].album.clone();
+    let mut ui = simulate(&app);
+    ui.click(album.title.as_str()).unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Message::Navigate(Route::Album(id))] if *id == album.id),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn failed_pages_show_an_error_and_retry_on_the_next_visit() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Album(1))).await;
+    assert!(matches!(app.albums[&1], Loadable::Failed(_)));
+    let _ = app.view(app.main_window.unwrap());
+    send(&mut app, Message::Back).await;
+    let _unfinished = app.update(Message::Forward);
+    assert!(app.albums[&1].is_loading());
+}
+
+/// Every control of the settings page changes a setting, and the result survives the file
+/// format `Settings::load`/`save` use.
+#[tokio::test]
+async fn settings_round_trip() {
+    use crate::pages::settings::EqPreset;
+    let mut app = logged_in(Settings::default()).await;
+    let changes = vec![
+        SettingsMsg::Theme(ThemeMode::Light),
+        SettingsMsg::Accent("#14b8a6".into()),
+        SettingsMsg::DynamicAccent(false),
+        SettingsMsg::Scale(1.25),
+        SettingsMsg::CompactLists(true),
+        SettingsMsg::Animations(false),
+        SettingsMsg::OutputDevice(Some("Casque".into())),
+        SettingsMsg::StreamingQuality(AudioQuality::Flac),
+        SettingsMsg::DownloadQuality(AudioQuality::Mp3_128),
+        SettingsMsg::Normalize(false),
+        SettingsMsg::Gapless(false),
+        SettingsMsg::Crossfade(4.5),
+        SettingsMsg::ExclusiveMode(true),
+        SettingsMsg::EqEnabled(true),
+        SettingsMsg::EqPreset(EqPreset::Rock),
+        SettingsMsg::EqBand(3, -4.5),
+        SettingsMsg::EqPreamp(-3.0),
+        SettingsMsg::DiscordEnabled(false),
+        SettingsMsg::DiscordWhenPaused(true),
+        SettingsMsg::DiscordCover(false),
+        SettingsMsg::DiscordButtons(false),
+        SettingsMsg::DownloadFolder(Some(PathBuf::from("D:/Musique"))),
+        SettingsMsg::Concurrent(6),
+        SettingsMsg::OnMetered(true),
+        SettingsMsg::MaxSizeMb(10_000),
+        SettingsMsg::AutoCheck(false),
+        SettingsMsg::AutoInstall(false),
+        SettingsMsg::Channel(UpdateChannel::Beta),
+        SettingsMsg::CloseToTray(false),
+        SettingsMsg::StartWithWindows(true),
+        SettingsMsg::StartMinimized(true),
+        SettingsMsg::MediaKeys(false),
+        SettingsMsg::GlobalHotkeys(true),
+        SettingsMsg::Notifications(true),
+        SettingsMsg::Language(Language::English),
+    ];
+    for change in changes {
+        let before = app.settings.clone();
+        send(&mut app, Message::Settings(change.clone())).await;
+        assert_ne!(app.settings, before, "{change:?} changes nothing");
+        assert!(app.settings_dirty.is_some());
+    }
+    let json = serde_json::to_string(&app.settings).unwrap();
+    let reloaded: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(reloaded, app.settings);
+
+    // Live effect, and the same look after a restart.
+    for app in [&app, &new_app(reloaded)] {
+        assert!(!app.dark());
+        assert_eq!(theme::to_hex(app.accent()), "#14B8A6");
+        assert_eq!(app.scale_factor(app.main_window.unwrap()), 1.25);
+        assert_eq!(app.i18n.lang, Lang::En);
+        let eq = &app.settings.audio.equalizer;
+        assert_eq!((eq.preset.as_str(), eq.bands_db[3]), ("Custom", -4.5));
+    }
+}
+
+#[tokio::test]
+async fn accent_field_accepts_only_valid_colours() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::AccentInput("#12".into())).await;
+    assert_eq!(app.settings.appearance.accent, "#A238FF");
+    assert_eq!(app.accent_input, "#12");
+    send(&mut app, Message::AccentInput("#123456".into())).await;
+    assert_eq!(app.settings.appearance.accent, "#123456");
+}
+
+#[tokio::test]
+async fn dynamic_accent_follows_the_cover() {
+    let mut app = logged_in(Settings::default()).await;
+    let chosen = theme::parse_hex(&app.settings.appearance.accent).unwrap();
+    assert_ne!(app.accent(), chosen);
+    send(
+        &mut app,
+        Message::Settings(SettingsMsg::DynamicAccent(false)),
+    )
+    .await;
+    assert_eq!(app.accent(), chosen);
+}
+
+#[tokio::test]
+async fn playing_an_album_fills_the_queue() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Album(2_000))).await;
+    send(&mut app, Message::PlayFrom(TrackSource::Album(2_000), 2)).await;
+    sync(&mut app).await;
+    let tracks = &app.albums[&2_000].get().unwrap().tracks;
+    assert_eq!(&app.playback.queue, tracks);
+    assert_eq!(app.playback.index, Some(2));
+    assert_eq!(app.playback.track.as_ref(), Some(&tracks[2]));
+    assert!(app.playback.playing);
+}
+
+#[tokio::test]
+async fn seeking_previews_then_commits() {
+    let mut app = logged_in(Settings::default()).await;
+    let duration = app.playback.duration_ms;
+    send(&mut app, Message::SeekDrag(0.5)).await;
+    assert!(app.playback.shown_position().abs_diff(duration / 2) < 50);
+    assert_eq!(app.playback.position_ms, 42_000);
+    send(&mut app, Message::SeekRelease).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.seeking, None);
+    assert!(app.playback.position_ms.abs_diff(duration / 2) < 50);
+}
+
+#[tokio::test]
+async fn mute_restores_the_volume() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Volume(0.6)).await;
+    send(&mut app, Message::ToggleMute).await;
+    assert_eq!(app.playback.volume, 0.0);
+    send(&mut app, Message::ToggleMute).await;
+    assert_eq!(app.playback.volume, 0.6);
+    // Muted before a restart: there is no volume to restore.
+    send(&mut app, Message::Volume(0.0)).await;
+    send(&mut app, Message::ToggleMute).await;
+    assert_eq!(app.playback.volume, 0.5);
+}
+
+#[tokio::test]
+async fn lyrics_follow_the_position() {
+    let mut app = logged_in(Settings::default()).await;
+    let track = app
+        .playback
+        .queue
+        .iter()
+        .position(|t| t.has_lyrics)
+        .unwrap();
+    send(&mut app, Message::Player(PlayerCommand::JumpTo(track))).await;
+    sync(&mut app).await;
+    send(&mut app, Message::TogglePanel(Panel::Lyrics)).await;
+    let id = app.playback.track.as_ref().unwrap().id;
+    let third = app.lyrics[&id].get().unwrap().as_ref().unwrap().synced[3].start_ms;
+    let at = |position_ms| {
+        Message::Backend(BackendEvent::Player(PlayerEvent::Position {
+            position_ms,
+            duration_ms: 200_000,
+        }))
+    };
+    send(&mut app, at(third - 1)).await;
+    assert_eq!(app.lyric_line, Some(2));
+    send(&mut app, at(third)).await;
+    assert_eq!(app.lyric_line, Some(3));
+    send(&mut app, at(0)).await;
+    assert_eq!(app.lyric_line, None);
+}
+
+#[tokio::test]
+async fn favourites_toggle_both_ways() {
+    let mut app = logged_in(Settings::default()).await;
+    let track = app.library.favourites.get().unwrap()[0].clone();
+    send(&mut app, Message::ToggleFavourite(track.clone())).await;
+    assert!(!app.favourite_ids.contains(&track.id));
+    send(&mut app, Message::ToggleFavourite(track.clone())).await;
+    assert!(app.favourite_ids.contains(&track.id));
+    assert_eq!(app.library.favourites.get().unwrap()[0].id, track.id);
+}
+
+#[tokio::test]
+async fn clearing_the_offline_library_asks_first() {
+    let mut app = logged_in(Settings::default()).await;
+    assert!(app.downloads.iter().any(|d| d.state == DownloadState::Done));
+    send(&mut app, Message::ConfirmClearOffline(true)).await;
+    assert!(app.confirm_clear);
+    assert!(!app.downloads.is_empty());
+    send(&mut app, Message::ClearOffline).await;
+    sync(&mut app).await;
+    assert!(!app.confirm_clear && app.downloads.is_empty());
+}
+
+#[tokio::test]
+async fn login_and_logout() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Playlist(3_001))).await;
+    send(&mut app, Message::Login(LoginMsg::Logout)).await;
+    assert!(matches!(app.session, Session::LoggedOut(_)));
+    assert!(app.playlists.is_empty() && app.favourite_ids.is_empty());
+
+    send(&mut app, Message::Login(LoginMsg::ArlChanged("bad".into()))).await;
+    send(&mut app, Message::Login(LoginMsg::SubmitArl)).await;
+    match &app.session {
+        Session::LoggedOut(form) => assert!(form.error.is_some() && !form.busy),
+        other => panic!("{other:?}"),
+    }
+    send(
+        &mut app,
+        Message::Login(LoginMsg::ArlChanged("a".repeat(192))),
+    )
+    .await;
+    send(&mut app, Message::Login(LoginMsg::SubmitArl)).await;
+    assert!(matches!(app.session, Session::LoggedIn(_)));
+    assert!(app.home.get().is_some());
+}
+
+fn key(key: keyboard::Key, modifiers: keyboard::Modifiers) -> Message {
+    let iced::Event::Keyboard(event) = iced_test::simulator::press_key(key, None) else {
+        unreachable!("press_key makes a keyboard event");
+    };
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            physical_key,
+            location,
+            repeat,
+            text,
+            ..
+        } => Message::Key(keyboard::Event::KeyPressed {
+            key,
+            modified_key,
+            physical_key,
+            location,
+            modifiers,
+            repeat,
+            text,
+        }),
+        other => Message::Key(other),
+    }
+}
+
+#[tokio::test]
+async fn keyboard_shortcuts() {
+    use keyboard::key::Named;
+    use keyboard::{Key, Modifiers};
+    let mut app = logged_in(Settings::default()).await;
+    let none = Modifiers::empty();
+
+    send(&mut app, key(Key::Named(Named::Space), none)).await;
+    sync(&mut app).await;
+    assert!(app.playback.playing);
+    send(
+        &mut app,
+        key(Key::Named(Named::ArrowRight), Modifiers::CTRL),
+    )
+    .await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.index, Some(1));
+    send(&mut app, key(Key::Named(Named::ArrowLeft), Modifiers::CTRL)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.index, Some(0));
+
+    send(&mut app, key(Key::Character("f".into()), Modifiers::CTRL)).await;
+    assert_eq!(app.history.current(), &Route::Search);
+    send(&mut app, key(Key::Named(Named::ArrowLeft), Modifiers::ALT)).await;
+    assert_eq!(app.history.current(), &Route::Home);
+    send(&mut app, key(Key::Named(Named::ArrowRight), Modifiers::ALT)).await;
+    assert_eq!(app.history.current(), &Route::Search);
+}
+
+#[tokio::test]
+async fn mini_player_opens_once_and_closes() {
+    let mut app = logged_in(Settings::default()).await;
+    let _open = app.update(Message::ToggleMini);
+    let mini = app.mini_window.expect("known before the window is up");
+    assert_ne!(app.main_window, Some(mini));
+    let _opened = app.update(Message::WindowOpened(mini));
+    assert_eq!(app.mini_window, Some(mini));
+    let _closed = app.update(Message::WindowClosed(mini));
+    assert_eq!(app.mini_window, None);
+}
+
+#[tokio::test]
+async fn mini_player_buttons_work_and_the_rest_drags_the_window() {
+    let mut app = logged_in(Settings::default()).await;
+    let mini = window::Id::unique();
+    app.mini_window = Some(mini);
+    let settings = iced::Settings {
+        default_font: theme::FONT,
+        ..iced::Settings::default()
+    };
+    let size = mini_window_settings().size;
+    let mut ui = Simulator::with_size(settings, size, app.view(mini));
+    for point in [(371.0, 29.0), (254.0, 82.0), (150.0, 120.0)] {
+        ui.point_at(iced::Point::from(point));
+        ui.simulate(press(iced::mouse::Button::Left));
+    }
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [
+                Message::ToggleMini,
+                Message::Player(PlayerCommand::TogglePause),
+                Message::MiniDrag
+            ]
+        ),
+        "{messages:?}"
+    );
+}

@@ -1,0 +1,897 @@
+//! How each [`Message`] changes the [`App`].
+use super::*;
+use crate::backend::PlayerEvent;
+use crate::pages::settings;
+use dz_core::{Item, Picture};
+use iced::keyboard::key::Named;
+use iced::keyboard::Key;
+use iced::widget::operation;
+
+const TOAST_LIFETIME: Duration = Duration::from_secs(4);
+const SAVE_DELAY: Duration = Duration::from_millis(600);
+const SEARCH_DEBOUNCE: Duration = Duration::from_millis(260);
+
+fn loaded(l: Loaded) -> Message {
+    Message::Loaded(Box::new(l))
+}
+
+impl App {
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::WindowOpened(id) => {
+                if Some(id) == self.main_window && self.settings.system.start_minimized {
+                    return window::minimize(id, true);
+                }
+                Task::none()
+            }
+            Message::WindowClosed(id) => {
+                if Some(id) == self.mini_window {
+                    self.mini_window = None;
+                    return self.restore_main();
+                }
+                if Some(id) == self.main_window {
+                    // The tray (dz-desktop) will keep DeezRust running; until then closing
+                    // the main window quits.
+                    self.save_now();
+                    return iced::exit();
+                }
+                Task::none()
+            }
+            Message::SystemTheme(mode) => {
+                self.system_dark = !matches!(mode, Mode::Light);
+                Task::none()
+            }
+            Message::Key(event) => self.on_key(event),
+            Message::Tick(now) => self.on_tick(now),
+            Message::MiniDrag => match self.mini_window {
+                Some(id) => window::drag(id),
+                None => Task::none(),
+            },
+            Message::ToggleMini => self.toggle_mini(),
+
+            Message::Backend(event) => self.on_backend(event),
+            Message::SessionRestored(result) => match result {
+                Ok(Some(user)) => self.logged_in(user),
+                Ok(None) => {
+                    self.session = Session::LoggedOut(LoginForm::default());
+                    Task::none()
+                }
+                Err(e) => {
+                    self.session = Session::LoggedOut(LoginForm {
+                        error: Some(e.0),
+                        ..LoginForm::default()
+                    });
+                    Task::none()
+                }
+            },
+            Message::Login(msg) => self.on_login(msg),
+            Message::Loaded(l) => self.on_loaded(*l),
+            Message::Picture(key, result) => {
+                match result {
+                    Ok(image) => self.images.insert(key, &image),
+                    Err(_) => self.images.forget(&key),
+                }
+                Task::none()
+            }
+
+            Message::Scrolled(y) => {
+                self.scrolled = y > 12.0;
+                Task::none()
+            }
+            Message::Navigate(route) => {
+                if self.history.push(route) {
+                    self.enter_page()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Back => {
+                if self.history.back() {
+                    self.enter_page()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Forward => {
+                if self.history.forward() {
+                    self.enter_page()
+                } else {
+                    Task::none()
+                }
+            }
+
+            Message::SearchInput(query) => {
+                self.search.query = query;
+                self.search.generation += 1;
+                // Typing in the top bar from any page opens the search page.
+                let navigate = if self.history.push(Route::Search) {
+                    operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START)
+                } else {
+                    Task::none()
+                };
+                if self.search.query.trim().is_empty() {
+                    self.search.results = None;
+                    return navigate;
+                }
+                let generation = self.search.generation;
+                Task::batch([
+                    navigate,
+                    Task::perform(tokio::time::sleep(SEARCH_DEBOUNCE), move |_| {
+                        Message::SearchFire(generation)
+                    }),
+                ])
+            }
+            Message::SearchFire(generation) => {
+                if generation != self.search.generation || self.search.query.trim().is_empty() {
+                    return Task::none();
+                }
+                if self.search.results.is_none() {
+                    self.search.results = Some(Loadable::Loading);
+                }
+                Task::perform(self.backend.search(self.search.query.clone()), move |r| {
+                    loaded(Loaded::Search(generation, r))
+                })
+            }
+            Message::SearchTab(tab) => {
+                self.search.tab = tab;
+                Task::none()
+            }
+
+            Message::Player(command) => self.player(command),
+            Message::PlayFrom(source, start) => {
+                if source == TrackSource::Queue {
+                    return self.player(PlayerCommand::JumpTo(start));
+                }
+                match self.source_tracks(&source) {
+                    Some(tracks) => {
+                        let tracks = tracks.to_vec();
+                        self.player(PlayerCommand::Play { tracks, start })
+                    }
+                    None => Task::none(),
+                }
+            }
+            Message::PlayCollection(collection, shuffle) => {
+                let future = match collection {
+                    Collection::Album(id) => {
+                        let f = self.backend.album(id);
+                        Box::pin(async move { f.await.map(|a| a.tracks) })
+                            as crate::backend::Fut<Vec<Track>>
+                    }
+                    Collection::Playlist(id) => {
+                        let f = self.backend.playlist(id);
+                        Box::pin(async move { f.await.map(|p| p.tracks) })
+                    }
+                    Collection::Artist(id) => {
+                        let f = self.backend.artist(id);
+                        Box::pin(async move { f.await.map(|a| a.top_tracks) })
+                    }
+                    Collection::Mix(id) => self.backend.mix(id),
+                };
+                Task::perform(future, move |r| Message::CollectionLoaded(r, shuffle))
+            }
+            Message::CollectionLoaded(result, shuffle) => match result {
+                Ok(tracks) if !tracks.is_empty() => {
+                    let shuffle_task = self.player(PlayerCommand::SetShuffle(shuffle));
+                    Task::batch([
+                        shuffle_task,
+                        self.player(PlayerCommand::Play { tracks, start: 0 }),
+                    ])
+                }
+                Ok(_) => Task::none(),
+                Err(e) => {
+                    self.error(e);
+                    Task::none()
+                }
+            },
+            Message::SeekDrag(fraction) => {
+                self.playback.seeking =
+                    Some((fraction.clamp(0.0, 1.0) * self.playback.duration_ms as f32) as u64);
+                Task::none()
+            }
+            Message::SeekRelease => match self.playback.seeking.take() {
+                Some(ms) => {
+                    self.playback.position_ms = ms;
+                    self.player(PlayerCommand::Seek(ms))
+                }
+                None => Task::none(),
+            },
+            Message::Volume(volume) => {
+                self.playback.muted_from = None;
+                self.set_volume(volume)
+            }
+            Message::ToggleMute => match self.playback.muted_from.take() {
+                Some(previous) => self.set_volume(previous),
+                // Already silent (slider at zero, or muted before a restart): make it audible.
+                None if self.playback.volume <= 0.001 => self.set_volume(0.5),
+                None => {
+                    self.playback.muted_from = Some(self.playback.volume);
+                    self.set_volume(0.0)
+                }
+            },
+            Message::CycleRepeat => {
+                self.player(PlayerCommand::SetRepeat(self.playback.repeat.next()))
+            }
+            Message::TogglePanel(panel) => {
+                self.panel = if self.panel == Some(panel) {
+                    None
+                } else {
+                    Some(panel)
+                };
+                self.lyric_line = None;
+                self.fetch_lyrics()
+            }
+
+            Message::ToggleFavourite(track) => {
+                let favourite = !self.favourite_ids.contains(&track.id);
+                self.set_local_favourite(&track, favourite);
+                Task::perform(
+                    self.backend.set_favourite(track.clone(), favourite),
+                    move |r| Message::FavouriteSaved(track.clone(), favourite, r),
+                )
+            }
+            Message::FavouriteSaved(track, favourite, result) => {
+                match result {
+                    Ok(()) => self.toast(
+                        ToastKind::Success,
+                        self.i18n.t(if favourite {
+                            "toast.favourite_added"
+                        } else {
+                            "toast.favourite_removed"
+                        }),
+                    ),
+                    Err(e) => {
+                        self.set_local_favourite(&track, !favourite);
+                        self.error(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::Download(target) => {
+                self.toast(ToastKind::Info, self.i18n.t("toast.download_queued"));
+                Task::perform(self.backend.download(target), Message::Done)
+            }
+            Message::CancelDownload(id) => {
+                Task::perform(self.backend.cancel_download(id), Message::Done)
+            }
+            Message::CopyLink(link) => {
+                self.toast(ToastKind::Success, self.i18n.t("toast.link_copied"));
+                iced::clipboard::write(link)
+            }
+            Message::Done(result) => {
+                if let Err(e) = result {
+                    self.error(e);
+                }
+                Task::none()
+            }
+
+            Message::Toast(kind, text) => {
+                self.toast(kind, text);
+                Task::none()
+            }
+            Message::DismissToast(id) => {
+                self.toasts.retain(|t| t.id != id);
+                Task::none()
+            }
+
+            Message::Settings(msg) => self.on_settings(msg),
+            Message::ScrollCarousel(id, x) => {
+                operation::scroll_by(id, operation::AbsoluteOffset { x, y: 0.0 })
+            }
+            Message::SettingsSection(section) => {
+                self.confirm_clear = false;
+                self.settings_section = section;
+                operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START)
+            }
+            Message::AccentInput(text) => {
+                self.accent_input = text;
+                match theme::parse_hex(&self.accent_input) {
+                    Some(color) => self.on_settings(SettingsMsg::Accent(theme::to_hex(color))),
+                    None => Task::none(),
+                }
+            }
+            Message::CheckUpdate => {
+                self.update_status = UpdateStatus::Checking;
+                Task::perform(
+                    self.backend.check_update(self.settings.updates.channel),
+                    Message::UpdateChecked,
+                )
+            }
+            Message::UpdateChecked(result) => {
+                self.update_status = match result {
+                    Ok(status) => status,
+                    Err(e) => UpdateStatus::Failed(e.0),
+                };
+                Task::none()
+            }
+            Message::PickFolder => Task::perform(
+                async {
+                    rfd::AsyncFileDialog::new()
+                        .pick_folder()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                Message::FolderPicked,
+            ),
+            Message::FolderPicked(folder) => match folder {
+                Some(folder) => self.on_settings(SettingsMsg::DownloadFolder(Some(folder))),
+                None => Task::none(),
+            },
+            Message::ConfirmClearOffline(ask) => {
+                self.confirm_clear = ask;
+                Task::none()
+            }
+            Message::ClearOffline => {
+                self.confirm_clear = false;
+                Task::perform(
+                    self.backend.clear_offline_library(),
+                    Message::OfflineCleared,
+                )
+            }
+            Message::OfflineCleared(result) => {
+                match result {
+                    Ok(()) => {
+                        self.library.offline = Loadable::Loaded(Vec::new());
+                        self.toast(ToastKind::Success, self.i18n.t("toast.offline_cleared"));
+                    }
+                    Err(e) => self.error(e),
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn player(&mut self, command: PlayerCommand) -> Task<Message> {
+        Task::perform(self.backend.player(command), Message::Done)
+    }
+
+    /// The tracks a [`TrackSource`] stands for, as currently shown.
+    pub fn source_tracks(&self, source: &TrackSource) -> Option<&[Track]> {
+        match source {
+            TrackSource::Album(id) => self.albums.get(id)?.get().map(|a| a.tracks.as_slice()),
+            TrackSource::Playlist(id) => self.playlists.get(id)?.get().map(|p| p.tracks.as_slice()),
+            TrackSource::ArtistTop(id) => {
+                self.artists.get(id)?.get().map(|a| a.top_tracks.as_slice())
+            }
+            TrackSource::Favourites => self.library.favourites.get().map(Vec::as_slice),
+            TrackSource::Offline => self.library.offline.get().map(Vec::as_slice),
+            TrackSource::Search => self
+                .search
+                .results
+                .as_ref()?
+                .get()
+                .map(|r| r.tracks.as_slice()),
+            TrackSource::Queue => Some(self.playback.queue.as_slice()),
+        }
+    }
+
+    fn set_volume(&mut self, volume: f32) -> Task<Message> {
+        let volume = volume.clamp(0.0, 1.0);
+        self.playback.volume = volume;
+        self.settings.audio.volume = volume;
+        self.mark_dirty();
+        self.player(PlayerCommand::SetVolume(volume))
+    }
+
+    fn set_local_favourite(&mut self, track: &Track, favourite: bool) {
+        if favourite {
+            self.favourite_ids.insert(track.id);
+        } else {
+            self.favourite_ids.remove(&track.id);
+        }
+        if let Loadable::Loaded(tracks) = &mut self.library.favourites {
+            tracks.retain(|t| t.id != track.id);
+            if favourite {
+                tracks.insert(0, track.clone());
+            }
+        }
+    }
+
+    fn restore_main(&mut self) -> Task<Message> {
+        match self.main_window {
+            Some(main) => Task::batch([window::minimize(main, false), window::gain_focus(main)]),
+            None => Task::none(),
+        }
+    }
+
+    fn toggle_mini(&mut self) -> Task<Message> {
+        match self.mini_window {
+            Some(mini) => {
+                self.mini_window = None;
+                Task::batch([window::close(mini), self.restore_main()])
+            }
+            None => {
+                let (mini, open) = window::open(mini_window_settings());
+                self.mini_window = Some(mini);
+                let minimize = match self.main_window {
+                    Some(main) => window::minimize(main, true),
+                    None => Task::none(),
+                };
+                Task::batch([open.map(Message::WindowOpened), minimize])
+            }
+        }
+    }
+
+    fn on_key(&mut self, event: keyboard::Event) -> Task<Message> {
+        let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+            return Task::none();
+        };
+        if !matches!(self.session, Session::LoggedIn(_)) {
+            return Task::none();
+        }
+        match key.as_ref() {
+            Key::Named(Named::Space) if modifiers.is_empty() => {
+                self.player(PlayerCommand::TogglePause)
+            }
+            Key::Character("f") if modifiers.command() => {
+                let navigate = self.update(Message::Navigate(Route::Search));
+                Task::batch([
+                    navigate,
+                    operation::focus(SEARCH_INPUT),
+                    operation::select_all(SEARCH_INPUT),
+                ])
+            }
+            Key::Named(Named::ArrowRight) if modifiers.alt() => self.update(Message::Forward),
+            Key::Named(Named::ArrowLeft) if modifiers.alt() => self.update(Message::Back),
+            Key::Named(Named::ArrowRight) if modifiers.control() => {
+                self.player(PlayerCommand::Next)
+            }
+            Key::Named(Named::ArrowLeft) if modifiers.control() => {
+                self.player(PlayerCommand::Previous)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn on_tick(&mut self, now: Instant) -> Task<Message> {
+        let elapsed = self
+            .last_tick
+            .map(|last| now.saturating_duration_since(last))
+            .unwrap_or_default()
+            .min(Duration::from_millis(200));
+        self.last_tick = Some(now);
+        self.phase = (self.phase + elapsed.as_secs_f32()) % 3600.0;
+        self.toasts
+            .retain(|t| now.saturating_duration_since(t.born) < TOAST_LIFETIME);
+        if let Some(changed) = self.settings_dirty {
+            if now.saturating_duration_since(changed) >= SAVE_DELAY {
+                self.save_now();
+            }
+        }
+        Task::none()
+    }
+
+    fn mark_dirty(&mut self) {
+        self.settings_dirty = Some(Instant::now());
+    }
+
+    /// Writes the settings to disk if they changed.
+    pub fn save_now(&mut self) {
+        if self.settings_dirty.take().is_none() || !self.persist {
+            return;
+        }
+        if let Err(e) = self.settings.save() {
+            let text = self
+                .i18n
+                .tf("toast.settings_not_saved", &[("error", &e.to_string())]);
+            self.toast(ToastKind::Error, text);
+        }
+    }
+
+    fn on_settings(&mut self, msg: SettingsMsg) -> Task<Message> {
+        let device_before = self.settings.audio.output_device.clone();
+        let language_before = self.settings.language;
+        settings::apply(&mut self.settings, msg);
+        self.mark_dirty();
+        self.accent_input
+            .clone_from(&self.settings.appearance.accent);
+        let mut tasks = vec![Task::perform(
+            self.backend.apply_settings(self.settings.clone()),
+            Message::Done,
+        )];
+        if self.settings.audio.output_device != device_before {
+            tasks.push(self.player(PlayerCommand::SetOutputDevice(
+                self.settings.audio.output_device.clone(),
+            )));
+        }
+        if self.settings.language != language_before {
+            self.i18n = I18n::new(Lang::resolve(self.settings.language));
+            // Section titles come from the backend in the account's language: refetch them.
+            self.home = Loadable::Loading;
+            self.explore = Loadable::Loading;
+            tasks.push(Task::perform(self.backend.home(), |r| {
+                loaded(Loaded::Home(r))
+            }));
+            tasks.push(Task::perform(self.backend.explore(), |r| {
+                loaded(Loaded::Explore(r))
+            }));
+        }
+        Task::batch(tasks)
+    }
+
+    fn on_login(&mut self, msg: LoginMsg) -> Task<Message> {
+        match msg {
+            LoginMsg::ArlChanged(arl) => {
+                if let Session::LoggedOut(form) = &mut self.session {
+                    form.arl = arl;
+                    form.error = None;
+                }
+                Task::none()
+            }
+            LoginMsg::SubmitArl => {
+                let Session::LoggedOut(form) = &mut self.session else {
+                    return Task::none();
+                };
+                if form.busy || form.arl.trim().is_empty() {
+                    return Task::none();
+                }
+                form.busy = true;
+                form.error = None;
+                Task::perform(
+                    self.backend.login_with_arl(form.arl.trim().to_owned()),
+                    |r| Message::Login(LoginMsg::Done(r)),
+                )
+            }
+            LoginMsg::WithDeezer => {
+                // The embedded Deezer login window is a later task: it will end in
+                // `LoginMsg::Done`. Until then, say so and point at the ARL field.
+                self.toast(ToastKind::Info, self.i18n.t("login.embedded_soon"));
+                Task::none()
+            }
+            LoginMsg::Done(result) => match result {
+                Ok(user) => self.logged_in(user),
+                Err(e) => {
+                    if let Session::LoggedOut(form) = &mut self.session {
+                        form.busy = false;
+                        form.error = Some(e.0);
+                    }
+                    Task::none()
+                }
+            },
+            LoginMsg::Logout => Task::perform(self.backend.logout(), |r| {
+                Message::Login(LoginMsg::LoggedOut(r))
+            }),
+            LoginMsg::LoggedOut(result) => {
+                if let Err(e) = result {
+                    self.error(e);
+                    return Task::none();
+                }
+                self.session = Session::LoggedOut(LoginForm::default());
+                self.history = History::default();
+                self.home = Loadable::Loading;
+                self.explore = Loadable::Loading;
+                self.library = Library::default();
+                self.playlists.clear();
+                self.search = SearchState::default();
+                self.panel = None;
+                self.favourite_ids.clear();
+                Task::none()
+            }
+        }
+    }
+
+    fn logged_in(&mut self, user: User) -> Task<Message> {
+        let picture = self.images.want(&self.backend, [&user.picture]);
+        self.session = Session::LoggedIn(user);
+        let b = &self.backend;
+        Task::batch([
+            picture,
+            Task::perform(b.favourite_tracks(), |r| loaded(Loaded::Favourites(r))),
+            Task::perform(b.library_playlists(), |r| loaded(Loaded::Playlists(r))),
+            self.enter_page(),
+        ])
+    }
+
+    /// Loads what the current page needs and scrolls it to the top.
+    fn enter_page(&mut self) -> Task<Message> {
+        self.scrolled = false;
+        let b = self.backend.clone();
+        let load = match self.history.current().clone() {
+            Route::Home if !matches!(self.home, Loadable::Loaded(_)) => {
+                self.home = Loadable::Loading;
+                Task::perform(b.home(), |r| loaded(Loaded::Home(r)))
+            }
+            Route::Explore if !matches!(self.explore, Loadable::Loaded(_)) => {
+                self.explore = Loadable::Loading;
+                Task::perform(b.explore(), |r| loaded(Loaded::Explore(r)))
+            }
+            Route::Album(id) if !matches!(self.albums.get(&id), Some(Loadable::Loaded(_))) => {
+                self.albums.insert(id, Loadable::Loading);
+                Task::perform(b.album(id), move |r| loaded(Loaded::Album(id, r)))
+            }
+            Route::Artist(id) if !matches!(self.artists.get(&id), Some(Loadable::Loaded(_))) => {
+                self.artists.insert(id, Loadable::Loading);
+                Task::perform(b.artist(id), move |r| loaded(Loaded::Artist(id, r)))
+            }
+            // Playlists change: always refresh, keep showing the old copy meanwhile.
+            Route::Playlist(id) => {
+                self.playlists.entry(id).or_insert(Loadable::Loading);
+                Task::perform(b.playlist(id), move |r| loaded(Loaded::Playlist(id, r)))
+            }
+            Route::Podcast(id) if !matches!(self.podcasts.get(&id), Some(Loadable::Loaded(_))) => {
+                self.podcasts.insert(id, Loadable::Loading);
+                Task::perform(b.podcast(id), move |r| loaded(Loaded::Podcast(id, r)))
+            }
+            Route::Favourites => {
+                Task::perform(b.favourite_tracks(), |r| loaded(Loaded::Favourites(r)))
+            }
+            Route::Playlists => {
+                Task::perform(b.library_playlists(), |r| loaded(Loaded::Playlists(r)))
+            }
+            Route::Albums => Task::perform(b.library_albums(), |r| loaded(Loaded::Albums(r))),
+            Route::Artists => Task::perform(b.library_artists(), |r| loaded(Loaded::Artists(r))),
+            Route::Podcasts => Task::perform(b.library_podcasts(), |r| loaded(Loaded::Podcasts(r))),
+            Route::Downloaded => Task::perform(b.offline_tracks(), |r| loaded(Loaded::Offline(r))),
+            Route::Search => operation::focus(SEARCH_INPUT),
+            Route::Settings => Task::perform(b.output_devices(), |r| loaded(Loaded::Devices(r))),
+            _ => Task::none(),
+        };
+        Task::batch([
+            load,
+            operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START),
+        ])
+    }
+
+    fn on_loaded(&mut self, l: Loaded) -> Task<Message> {
+        let mut pictures: Vec<Picture> = Vec::new();
+        match l {
+            Loaded::Home(r) => {
+                if let Ok(sections) = &r {
+                    pictures.extend(section_pictures(sections));
+                }
+                self.home = Loadable::from_result(r);
+            }
+            Loaded::Explore(r) => {
+                if let Ok(sections) = &r {
+                    pictures.extend(section_pictures(sections));
+                }
+                self.explore = Loadable::from_result(r);
+            }
+            Loaded::Album(id, r) => {
+                if let Ok(a) = &r {
+                    pictures.push(a.cover.clone());
+                    pictures.extend(a.artists.iter().map(|x| x.picture.clone()));
+                }
+                self.albums.insert(id, Loadable::from_result(r));
+            }
+            Loaded::Artist(id, r) => {
+                if let Ok(a) = &r {
+                    pictures.push(a.picture.clone());
+                    pictures.extend(a.albums.iter().map(|x| x.cover.clone()));
+                    pictures.extend(a.related.iter().map(|x| x.picture.clone()));
+                    pictures.extend(track_pictures(&a.top_tracks));
+                }
+                self.artists.insert(id, Loadable::from_result(r));
+            }
+            Loaded::Playlist(id, r) => {
+                if let Ok(p) = &r {
+                    pictures.push(p.picture.clone());
+                    pictures.extend(track_pictures(&p.tracks));
+                }
+                // Keep a copy we already show when a refresh fails.
+                if r.is_ok() || !matches!(self.playlists.get(&id), Some(Loadable::Loaded(_))) {
+                    self.playlists.insert(id, Loadable::from_result(r));
+                }
+            }
+            Loaded::Podcast(id, r) => {
+                if let Ok(p) = &r {
+                    pictures.push(p.picture.clone());
+                }
+                self.podcasts.insert(id, Loadable::from_result(r));
+            }
+            Loaded::Favourites(r) => {
+                if let Ok(tracks) = &r {
+                    self.favourite_ids = tracks.iter().map(|t| t.id).collect();
+                    pictures.extend(track_pictures(tracks));
+                }
+                self.library.favourites = Loadable::from_result(r);
+            }
+            Loaded::Playlists(r) => {
+                if let Ok(list) = &r {
+                    pictures.extend(list.iter().map(|p| p.picture.clone()));
+                }
+                self.library.playlists = Loadable::from_result(r);
+            }
+            Loaded::Albums(r) => {
+                if let Ok(list) = &r {
+                    pictures.extend(list.iter().map(|a| a.cover.clone()));
+                }
+                self.library.albums = Loadable::from_result(r);
+            }
+            Loaded::Artists(r) => {
+                if let Ok(list) = &r {
+                    pictures.extend(list.iter().map(|a| a.picture.clone()));
+                }
+                self.library.artists = Loadable::from_result(r);
+            }
+            Loaded::Podcasts(r) => {
+                if let Ok(list) = &r {
+                    pictures.extend(list.iter().map(|p| p.picture.clone()));
+                }
+                self.library.podcasts = Loadable::from_result(r);
+            }
+            Loaded::Offline(r) => {
+                if let Ok(tracks) = &r {
+                    pictures.extend(track_pictures(tracks));
+                }
+                self.library.offline = Loadable::from_result(r);
+            }
+            Loaded::Lyrics(id, r) => {
+                self.lyrics.insert(id, Loadable::from_result(r));
+                self.lyric_line = None;
+                return self.follow_lyrics();
+            }
+            Loaded::Devices(r) => self.devices = Loadable::from_result(r),
+            Loaded::Search(generation, r) => {
+                if generation != self.search.generation {
+                    return Task::none();
+                }
+                if let Ok(results) = &r {
+                    pictures.extend(track_pictures(&results.tracks));
+                    pictures.extend(results.albums.iter().map(|a| a.cover.clone()));
+                    pictures.extend(results.artists.iter().map(|a| a.picture.clone()));
+                    pictures.extend(results.playlists.iter().map(|p| p.picture.clone()));
+                    pictures.extend(results.podcasts.iter().map(|p| p.picture.clone()));
+                }
+                self.search.results = Some(Loadable::from_result(r));
+            }
+        }
+        self.images.want(&self.backend, pictures.iter())
+    }
+
+    fn on_backend(&mut self, event: BackendEvent) -> Task<Message> {
+        match event {
+            BackendEvent::Player(event) => match event {
+                PlayerEvent::TrackChanged(track) => {
+                    let changed =
+                        track.as_ref().map(|t| t.id) != self.playback.track.as_ref().map(|t| t.id);
+                    let picture = track
+                        .as_ref()
+                        .map(|t| self.images.want(&self.backend, [&t.album.cover]))
+                        .unwrap_or_else(Task::none);
+                    self.playback.track = track.map(|t| *t);
+                    if changed {
+                        self.lyric_line = None;
+                        return Task::batch([picture, self.fetch_lyrics()]);
+                    }
+                    picture
+                }
+                PlayerEvent::Playing(playing) => {
+                    self.playback.playing = playing;
+                    Task::none()
+                }
+                PlayerEvent::Position {
+                    position_ms,
+                    duration_ms,
+                } => {
+                    self.playback.position_ms = position_ms;
+                    self.playback.duration_ms = duration_ms;
+                    self.follow_lyrics()
+                }
+                PlayerEvent::Queue { tracks, index } => {
+                    let task = self
+                        .images
+                        .want(&self.backend, track_pictures(&tracks).iter());
+                    self.playback.queue = tracks;
+                    self.playback.index = index;
+                    task
+                }
+                PlayerEvent::Volume(volume) => {
+                    self.playback.volume = volume;
+                    Task::none()
+                }
+                PlayerEvent::Shuffle(on) => {
+                    self.playback.shuffle = on;
+                    Task::none()
+                }
+                PlayerEvent::Repeat(mode) => {
+                    self.playback.repeat = mode;
+                    Task::none()
+                }
+                PlayerEvent::Error(e) => {
+                    self.toast(ToastKind::Error, e);
+                    Task::none()
+                }
+            },
+            BackendEvent::Downloads(list) => {
+                let finished = list.iter().any(|d| {
+                    d.state == crate::backend::DownloadState::Done
+                        && self
+                            .downloads
+                            .iter()
+                            .any(|o| o.id == d.id && o.state != crate::backend::DownloadState::Done)
+                });
+                let task = self
+                    .images
+                    .want(&self.backend, list.iter().map(|d| &d.picture));
+                self.downloads = list;
+                if finished && *self.history.current() == Route::Downloaded {
+                    return Task::batch([
+                        task,
+                        Task::perform(self.backend.offline_tracks(), |r| {
+                            loaded(Loaded::Offline(r))
+                        }),
+                    ]);
+                }
+                task
+            }
+            BackendEvent::Update(status) => {
+                self.update_status = status;
+                Task::none()
+            }
+        }
+    }
+
+    /// Fetches the current track's lyrics when the lyrics panel or the mini-player needs them.
+    fn fetch_lyrics(&mut self) -> Task<Message> {
+        let Some(track) = &self.playback.track else {
+            return Task::none();
+        };
+        if self.panel != Some(Panel::Lyrics) || self.lyrics.contains_key(&track.id) {
+            return self.follow_lyrics();
+        }
+        let id = track.id;
+        self.lyrics.insert(id, Loadable::Loading);
+        Task::perform(self.backend.lyrics(id), move |r| {
+            loaded(Loaded::Lyrics(id, r))
+        })
+    }
+
+    /// The current track's lyrics, once loaded.
+    fn current_lyrics(&self) -> Option<&Lyrics> {
+        let track = self.playback.track.as_ref()?;
+        self.lyrics.get(&track.id)?.get()?.as_ref()
+    }
+
+    /// The synced line playing now.
+    pub fn current_lyric_line(&self) -> Option<usize> {
+        let lyrics = self.current_lyrics()?;
+        let position = self.playback.position_ms;
+        lyrics.synced.iter().rposition(|l| l.start_ms <= position)
+    }
+
+    /// Scrolls the lyrics panel when the current line changes.
+    fn follow_lyrics(&mut self) -> Task<Message> {
+        if self.panel != Some(Panel::Lyrics) {
+            return Task::none();
+        }
+        let line = self.current_lyric_line();
+        if line == self.lyric_line {
+            return Task::none();
+        }
+        self.lyric_line = line;
+        let y = line
+            .zip(self.current_lyrics())
+            .map(|(l, lyrics)| (crate::pages::lyrics::offset(&lyrics.synced, l) - 140.0).max(0.0))
+            .unwrap_or(0.0);
+        operation::scroll_to(
+            LYRICS_SCROLL,
+            operation::AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
+        )
+    }
+}
+
+fn track_pictures(tracks: &[Track]) -> Vec<Picture> {
+    tracks.iter().map(|t| t.album.cover.clone()).collect()
+}
+
+pub fn item_picture(item: &Item) -> &Picture {
+    match item {
+        Item::Track(t) => &t.album.cover,
+        Item::Album(a) => &a.cover,
+        Item::Artist(a) => &a.picture,
+        Item::Playlist(p) => &p.picture,
+        Item::Podcast(p) => &p.picture,
+        Item::Episode(e) => &e.picture,
+        Item::Mix(m) => &m.picture,
+    }
+}
+
+fn section_pictures(sections: &[Section]) -> Vec<Picture> {
+    sections
+        .iter()
+        .flat_map(|s| s.items.iter().map(item_picture).cloned())
+        .collect()
+}
