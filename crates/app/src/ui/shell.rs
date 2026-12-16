@@ -1,0 +1,460 @@
+//! The main window: sidebar, main area with its top bar, side panel, player bar and toasts.
+use crate::app::{App, Ctx, Element, Message, Panel, Session, MAIN_SCROLL, SEARCH_INPUT};
+use crate::pages;
+use crate::route::Route;
+use crate::ui::style;
+use crate::ui::theme::{alpha, layout, radius, size, space, BLACK, SEMIBOLD};
+use crate::ui::widgets::buttons::{icon_button_tip, with_tip};
+use crate::ui::widgets::context_menu::{self, dropdown};
+use crate::ui::widgets::cover::art;
+use crate::ui::widgets::ellipsize;
+use crate::ui::widgets::icons::{icon, Icon};
+use crate::ui::widgets::toast::toasts;
+use crate::ui::{player_bar, widgets};
+use iced::widget::{
+    button, column, container, opaque, row, rule, scrollable, space as gap, stack, text,
+    text_input, Column,
+};
+use iced::{Alignment, Length, Padding};
+
+pub fn view(app: &App) -> Element<'_> {
+    let cx = app.ctx();
+    let body: Element<'_> = match &app.session {
+        Session::Restoring => splash(&cx),
+        Session::LoggedOut(form) => pages::login::view(&cx, form),
+        Session::LoggedIn(_) => logged_in(app, &cx),
+    };
+    let screen = container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::bg(cx.pal));
+    stack![screen, toasts(&cx, &app.toasts)].into()
+}
+
+fn splash<'a>(cx: &Ctx<'a>) -> Element<'a> {
+    container(
+        column![
+            icon(Icon::AudioLines, 56.0).color(cx.pal.accent),
+            text("DeezRust").size(size::H1).font(BLACK),
+        ]
+        .spacing(space::M)
+        .align_x(Alignment::Center),
+    )
+    .center(Length::Fill)
+    .into()
+}
+
+fn logged_in<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let main = main_area(app, cx);
+    let mut middle = row![sidebar(app, cx), main].spacing(space::S);
+    if let Some(panel) = app.panel {
+        let content = match panel {
+            Panel::Queue => pages::queue::view(app, cx),
+            Panel::Lyrics => pages::lyrics::view(app, cx),
+        };
+        middle = middle.push(
+            container(content)
+                .width(layout::SIDE_PANEL)
+                .height(Length::Fill)
+                .style(style::panel(cx.pal))
+                .clip(true),
+        );
+    }
+    column![
+        container(middle.height(Length::Fill)).padding(Padding {
+            top: space::S,
+            right: space::S,
+            bottom: 0.0,
+            left: space::S,
+        }),
+        player_bar::view(app, cx),
+    ]
+    .into()
+}
+
+fn main_area<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let page = pages::view(app, cx);
+    let scroll = scrollable(
+        container(page)
+            .width(Length::Fill)
+            .padding(Padding::default().bottom(space::XXXL)),
+    )
+    .id(MAIN_SCROLL)
+    .direction(style::slim())
+    .on_scroll(|viewport| Message::Scrolled(viewport.absolute_offset().y))
+    .height(Length::Fill)
+    .style(style::scroll(cx.pal));
+    container(stack![scroll, top_bar(app, cx)])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(style::panel(cx.pal))
+        .clip(true)
+        .into()
+}
+
+fn round_nav<'a>(
+    cx: &Ctx<'a>,
+    glyph: Icon,
+    tip: &'a str,
+    enabled: bool,
+    message: Message,
+) -> Element<'a> {
+    let pal = cx.pal;
+    let b = button(container(icon(glyph, 18.0)).center(32))
+        .padding(0)
+        .style(move |theme, status| {
+            let mut s = style::icon(pal, false)(theme, status);
+            s.background = Some(iced::Background::Color(alpha(pal.bg, 0.72)));
+            if enabled {
+                s.text_color = pal.text;
+            }
+            s
+        })
+        .on_press_maybe(enabled.then_some(message));
+    with_tip(cx, b, tip)
+}
+
+fn top_bar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let pal = cx.pal;
+    let search = text_input(cx.t("search.placeholder"), &app.search.query)
+        .id(SEARCH_INPUT)
+        .on_input(Message::SearchInput)
+        .icon(text_input::Icon {
+            font: widgets::icons::LUCIDE,
+            code_point: char::from(Icon::Search),
+            size: Some(16.into()),
+            spacing: 10.0,
+            side: text_input::Side::Left,
+        })
+        .padding([space::S + 1.0, space::L])
+        .size(size::BODY)
+        .width(360)
+        .style(style::input(pal));
+
+    let user_name = match &app.session {
+        Session::LoggedIn(user) => user.name.clone(),
+        _ => String::new(),
+    };
+    let user_picture = match &app.session {
+        Session::LoggedIn(user) => Some(user.picture.clone()),
+        _ => None,
+    };
+    let c = *cx;
+    let avatar: Element<'a> = match &user_picture {
+        Some(p) => art(cx, p, 32.0, 16.0),
+        None => icon(Icon::CircleUserRound, 28.0).into(),
+    };
+    let account = dropdown(
+        container(avatar)
+            .padding(2)
+            .style(style::filled(alpha(pal.bg, 0.72), radius::PILL)),
+        move || {
+            context_menu::panel(
+                &c,
+                Some(user_name.clone()),
+                vec![
+                    context_menu::item(
+                        &c,
+                        Icon::Settings,
+                        c.t("nav.settings"),
+                        Message::Navigate(Route::Settings),
+                    ),
+                    context_menu::item(
+                        &c,
+                        Icon::Download,
+                        c.t("nav.downloads"),
+                        Message::Navigate(Route::Downloads),
+                    ),
+                    context_menu::item(
+                        &c,
+                        Icon::LogOut,
+                        c.t("account.logout"),
+                        Message::Login(crate::app::LoginMsg::Logout),
+                    ),
+                ],
+                220.0,
+            )
+        },
+    );
+
+    let bar = row![
+        round_nav(
+            cx,
+            Icon::ChevronLeft,
+            cx.t("nav.back"),
+            app.history.can_go_back(),
+            Message::Back
+        ),
+        round_nav(
+            cx,
+            Icon::ChevronRight,
+            cx.t("nav.forward"),
+            app.history.can_go_forward(),
+            Message::Forward
+        ),
+        gap().width(space::S),
+        search,
+        gap().width(Length::Fill),
+        account,
+    ]
+    .spacing(space::S)
+    .align_y(Alignment::Center)
+    .padding([space::M, space::L]);
+    if !app.scrolled {
+        return bar.into();
+    }
+    // Content is passing underneath: hide it, and keep clicks from reaching it.
+    opaque(
+        container(column![bar, rule::horizontal(1).style(style::divider(pal))])
+            .width(Length::Fill)
+            .style(move |theme| container::Style {
+                border: iced::border::rounded(iced::border::top(radius::L)),
+                ..style::filled(pal.surface, 0.0)(theme)
+            }),
+    )
+}
+
+fn nav_entry<'a>(
+    cx: &Ctx<'a>,
+    glyph: Icon,
+    label: &'a str,
+    route: Route,
+    current: &Route,
+) -> Element<'a> {
+    let active = *current == route;
+    button(
+        row![
+            icon(glyph, 18.0).color(if active { cx.pal.accent } else { cx.pal.muted }),
+            text(label).size(size::BODY).font(SEMIBOLD),
+        ]
+        .spacing(space::M)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([space::S + 1.0, space::M])
+    .style(style::nav(cx.pal, active))
+    .on_press(Message::Navigate(route))
+    .into()
+}
+
+fn heading<'a>(cx: &Ctx<'a>, label: &'a str) -> Element<'a> {
+    container(
+        text(label)
+            .size(size::TINY + 0.5)
+            .font(SEMIBOLD)
+            .color(cx.pal.faint),
+    )
+    .padding(Padding {
+        top: space::L,
+        right: space::M,
+        bottom: space::XS,
+        left: space::M,
+    })
+    .into()
+}
+
+fn sidebar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let current = app.history.current();
+    let pal = cx.pal;
+    let logo = row![
+        icon(Icon::AudioLines, 26.0).color(pal.accent),
+        text("DeezRust").size(size::H3 + 2.0).font(BLACK),
+    ]
+    .spacing(space::S)
+    .align_y(Alignment::Center);
+
+    let main_nav = column![
+        nav_entry(cx, Icon::House, cx.t("nav.home"), Route::Home, current),
+        nav_entry(
+            cx,
+            Icon::Compass,
+            cx.t("nav.explore"),
+            Route::Explore,
+            current
+        ),
+        nav_entry(cx, Icon::Search, cx.t("nav.search"), Route::Search, current),
+        heading(cx, cx.t("nav.library")),
+        nav_entry(
+            cx,
+            Icon::Heart,
+            cx.t("nav.favourites"),
+            Route::Favourites,
+            current
+        ),
+        nav_entry(
+            cx,
+            Icon::ListMusic,
+            cx.t("nav.playlists"),
+            Route::Playlists,
+            current
+        ),
+        nav_entry(cx, Icon::Disc3, cx.t("nav.albums"), Route::Albums, current),
+        nav_entry(
+            cx,
+            Icon::Users,
+            cx.t("nav.artists"),
+            Route::Artists,
+            current
+        ),
+        nav_entry(
+            cx,
+            Icon::Podcast,
+            cx.t("nav.podcasts"),
+            Route::Podcasts,
+            current
+        ),
+        nav_entry(
+            cx,
+            Icon::HardDriveDownload,
+            cx.t("nav.downloaded"),
+            Route::Downloaded,
+            current
+        ),
+        heading(cx, cx.t("nav.your_playlists")),
+    ]
+    .spacing(space::XXS);
+
+    let playlists: Element<'a> = match app.library.playlists.get() {
+        Some(list) => Column::with_children(list.iter().map(|p| {
+            let active = *current == Route::Playlist(p.id);
+            button(
+                row![
+                    art(cx, &p.picture, 32.0, radius::S - 2.0),
+                    text(ellipsize(&p.title, 24))
+                        .size(size::SMALL + 0.5)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(space::M)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([space::XS, space::M])
+            .style(style::nav(pal, active))
+            .on_press(Message::Navigate(Route::Playlist(p.id)))
+            .into()
+        }))
+        .spacing(space::XXS)
+        .into(),
+        None => widgets::skeleton::rows(cx, 4),
+    };
+
+    let active_downloads = app
+        .downloads
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.state,
+                crate::backend::DownloadState::Queued | crate::backend::DownloadState::Downloading
+            )
+        })
+        .count();
+    let downloads_label: Element<'a> = if active_downloads > 0 {
+        row![
+            text(cx.t("nav.downloads")).size(size::BODY).font(SEMIBOLD),
+            gap().width(Length::Fill),
+            container(
+                text(active_downloads.to_string())
+                    .size(size::TINY)
+                    .font(SEMIBOLD)
+                    .color(pal.on_accent)
+            )
+            .padding([1.0, 7.0])
+            .style(style::filled(pal.accent, radius::PILL)),
+        ]
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        text(cx.t("nav.downloads"))
+            .size(size::BODY)
+            .font(SEMIBOLD)
+            .into()
+    };
+    let downloads_active = *current == Route::Downloads;
+    let downloads = button(
+        row![
+            icon(Icon::Download, 18.0).color(if downloads_active {
+                pal.accent
+            } else {
+                pal.muted
+            }),
+            downloads_label,
+        ]
+        .spacing(space::M)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding([space::S + 1.0, space::M])
+    .style(style::nav(pal, downloads_active))
+    .on_press(Message::Navigate(Route::Downloads));
+
+    let bottom = column![
+        downloads,
+        nav_entry(
+            cx,
+            Icon::Settings,
+            cx.t("nav.settings"),
+            Route::Settings,
+            current
+        ),
+    ]
+    .spacing(space::XXS);
+
+    container(
+        column![
+            container(logo).padding([space::S, space::M]),
+            scrollable(column![main_nav, playlists].spacing(space::XXS))
+                .direction(style::slim())
+                .height(Length::Fill)
+                .style(style::scroll_quiet(pal)),
+            bottom,
+        ]
+        .spacing(space::M),
+    )
+    .width(layout::SIDEBAR)
+    .height(Length::Fill)
+    .padding([space::S, space::XS])
+    .into()
+}
+
+/// Quick picker for the output device (player bar).
+pub fn device_picker<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let c = *cx;
+    let selected = app.settings.audio.output_device.clone();
+    let devices = app.devices.get().cloned().unwrap_or_default();
+    let trigger = with_tip(
+        cx,
+        container(icon(Icon::MonitorSpeaker, 18.0).color(cx.pal.muted)).center(32),
+        cx.t("player.device"),
+    );
+    dropdown(trigger, move || {
+        let mut items = vec![context_menu::choice(
+            &c,
+            c.t("settings.audio.default_device"),
+            selected.is_none(),
+            Message::Settings(crate::pages::settings::SettingsMsg::OutputDevice(None)),
+        )];
+        items.extend(devices.iter().map(|d| {
+            context_menu::choice(
+                &c,
+                d.clone(),
+                selected.as_deref() == Some(d.as_str()),
+                Message::Settings(crate::pages::settings::SettingsMsg::OutputDevice(Some(
+                    d.clone(),
+                ))),
+            )
+        }));
+        context_menu::panel(&c, Some(c.t("player.device").to_owned()), items, 320.0)
+    })
+    .into()
+}
+
+/// Small helper reused by the player bar and the mini-player.
+pub fn toggle_icon<'a>(
+    cx: &Ctx<'a>,
+    glyph: Icon,
+    on: bool,
+    tip: &'a str,
+    message: Message,
+) -> Element<'a> {
+    icon_button_tip(cx, glyph, 18.0, on, tip, Some(message))
+}

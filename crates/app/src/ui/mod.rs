@@ -1,0 +1,7 @@
+//! The design system and the window layouts.
+pub mod mini;
+pub mod player_bar;
+pub mod shell;
+pub mod style;
+pub mod theme;
+pub mod widgets;
