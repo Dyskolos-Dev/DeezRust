@@ -14,6 +14,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod backdrop;
 mod backend;
 mod desktop;
 mod i18n;

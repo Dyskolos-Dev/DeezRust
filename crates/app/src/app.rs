@@ -1,11 +1,14 @@
 //! Application state, messages and the iced entry point. `update` lives in [`update`], what
 //! concerns the windows, the desktop, the network and updates in [`system`], the window layouts
 //! in [`crate::ui::shell`] and [`crate::ui::mini`].
+mod now_playing;
 mod system;
 mod update;
 
+pub use now_playing::{FsMsg, FsView, FullScreen, Layer};
 pub use update::item_picture;
 
+use crate::backdrop::Backdrops;
 use crate::backend::{
     BackendError, BackendEvent, BackendHandle, BackendResult, DownloadAction, DownloadKey,
     DownloadTarget, Downloads, ErrorKind, LibraryItem, OfflineLibrary, PlayerCommand, RepeatMode,
@@ -350,6 +353,8 @@ pub enum Message {
     ToggleMute,
     CycleRepeat,
     TogglePanel(Panel),
+    /// The full-screen player.
+    FullScreen(FsMsg),
 
     // Library actions.
     ToggleFavourite(Track),
@@ -443,6 +448,10 @@ pub struct App {
     pub search: SearchState,
     pub playback: Playback,
     pub panel: Option<Panel>,
+    /// The full-screen player, while it is open (or closing).
+    pub full_screen: Option<FullScreen>,
+    /// Blurred covers behind the full-screen player.
+    pub backdrops: Backdrops,
     pub lyrics: HashMap<Id, Loadable<Option<Lyrics>>>,
     pub lyric_line: Option<usize>,
     pub downloads: Downloads,
@@ -542,6 +551,8 @@ impl App {
             search: SearchState::default(),
             playback: Playback::new(volume),
             panel: None,
+            full_screen: None,
+            backdrops: Backdrops::default(),
             lyrics: HashMap::new(),
             lyric_line: None,
             downloads: Downloads::default(),
@@ -726,6 +737,13 @@ impl App {
         };
         if let Some(every) = tick {
             subs.push(time::every(every).map(Message::Tick));
+        }
+        if let Some(fs) = &self.full_screen {
+            if fs.animating(self.settings.appearance.animations) {
+                subs.push(window::frames().map(Message::Tick));
+            } else if fs.waiting() {
+                subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
+            }
         }
         if matches!(self.session, Session::Unreachable(_)) {
             subs.push(time::every(RETRY_SESSION).map(|_| Message::RetrySession));

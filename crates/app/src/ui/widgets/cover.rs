@@ -18,6 +18,17 @@ const AHEAD: f32 = 600.0;
 /// The picture if it is loaded, a tinted placeholder with a music note otherwise; it loads once
 /// it is about to be seen.
 pub fn art<'a>(cx: &Ctx<'a>, picture: &Picture, side: f32, r: f32) -> Element<'a> {
+    art_faded(cx, picture, side, r, 1.0)
+}
+
+/// [`art`] seen through `opacity` (0 to 1), for views that fade in.
+pub fn art_faded<'a>(
+    cx: &Ctx<'a>,
+    picture: &Picture,
+    side: f32,
+    r: f32,
+    opacity: f32,
+) -> Element<'a> {
     let detail = Detail::for_side(side);
     let (content, loaded): (Element<'a>, bool) = match cx.images.get(picture, detail) {
         Some((handle, exact)) => (
@@ -26,6 +37,7 @@ pub fn art<'a>(cx: &Ctx<'a>, picture: &Picture, side: f32, r: f32) -> Element<'a
                 .height(side)
                 .content_fit(ContentFit::Cover)
                 .border_radius(r)
+                .opacity(opacity)
                 .into(),
             exact,
         ),

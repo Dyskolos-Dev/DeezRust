@@ -280,6 +280,110 @@ pub fn elevated(p: Pal) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+/// The surface of context menus: clearly lighter than the window in the dark theme, white in
+/// the light one, with a visible edge and a deep shadow.
+pub fn menu(p: Pal) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(menu_surface(p))),
+        border: Border {
+            color: if p.dark {
+                Color::from_rgba(1.0, 1.0, 1.0, 0.14)
+            } else {
+                Color::from_rgba(0.0, 0.0, 0.0, 0.12)
+            },
+            width: 1.0,
+            radius: radius::M.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.6 } else { 0.2 }),
+            offset: Vector::new(0.0, 10.0),
+            blur_radius: 30.0,
+        },
+        text_color: Some(p.text),
+        snap: true,
+    }
+}
+
+pub fn menu_surface(p: Pal) -> Color {
+    if p.dark {
+        mix(p.elevated, Color::WHITE, 0.05)
+    } else {
+        p.elevated
+    }
+}
+
+/// An entry of a context menu: an accent tint on hover (red for a destructive one).
+pub fn menu_item(p: Pal, danger: bool) -> ButtonStyle {
+    Box::new(move |_, status| {
+        let (tint, text) = if danger {
+            (p.danger, p.danger)
+        } else {
+            (p.accent, p.text)
+        };
+        let strength = if p.dark { 1.0 } else { 0.75 };
+        match status {
+            button::Status::Hovered => btn(Some(alpha(tint, 0.2 * strength)), text, radius::S),
+            button::Status::Pressed => btn(Some(alpha(tint, 0.3 * strength)), text, radius::S),
+            button::Status::Disabled => btn(None, p.faint, radius::S),
+            button::Status::Active => btn(None, text, radius::S),
+        }
+    })
+}
+
+pub fn menu_divider(p: Pal) -> impl Fn(&Theme) -> rule::Style {
+    move |_| rule::Style {
+        color: if p.dark {
+            Color::from_rgba(1.0, 1.0, 1.0, 0.1)
+        } else {
+            Color::from_rgba(0.0, 0.0, 0.0, 0.08)
+        },
+        radius: 0.0.into(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    }
+}
+
+/// A translucent panel over the full-screen player's backdrop.
+pub fn glass(p: Pal) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(Color::WHITE, 0.07 * p.text.a))),
+        border: Border {
+            color: alpha(Color::WHITE, 0.1 * p.text.a),
+            width: 1.0,
+            radius: radius::L.into(),
+        },
+        text_color: Some(p.text),
+        ..container::Style::default()
+    }
+}
+
+/// One option of the full-screen player's cover / lyrics switch.
+pub fn glass_segment(p: Pal, active: bool) -> ButtonStyle {
+    Box::new(move |_, status| {
+        let a = p.text.a;
+        match (active, status) {
+            (true, _) => btn(Some(alpha(Color::WHITE, 0.2 * a)), p.text, radius::L - 3.0),
+            (false, button::Status::Hovered) => {
+                btn(Some(alpha(Color::WHITE, 0.08 * a)), p.text, radius::L - 3.0)
+            }
+            (false, button::Status::Disabled) => btn(None, p.faint, radius::L - 3.0),
+            _ => btn(None, p.muted, radius::L - 3.0),
+        }
+    })
+}
+
+/// A row of the full-screen player's "up next" list.
+pub fn glass_row(p: Pal) -> ButtonStyle {
+    Box::new(move |_, status| {
+        let a = p.text.a;
+        match status {
+            button::Status::Hovered => btn(Some(alpha(Color::WHITE, 0.09 * a)), p.text, radius::M),
+            button::Status::Pressed => btn(Some(alpha(Color::WHITE, 0.14 * a)), p.text, radius::M),
+            _ => btn(None, p.text, radius::M),
+        }
+    })
+}
+
 pub fn segmented_track(p: Pal) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(p.bg)),

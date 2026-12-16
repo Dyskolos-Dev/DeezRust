@@ -241,6 +241,19 @@ async fn every_page_renders() {
             screens.draw(&app, &format!("{look}-dialog-{name}"));
         }
 
+        send(&mut app, Message::Backend(BackendEvent::Online(true))).await;
+        app.dialog = None;
+        open_full_screen(&mut app).await;
+        screens.draw(&app, &format!("{look}-fullscreen-cover"));
+        send(&mut app, Message::FullScreen(FsMsg::View(FsView::Lyrics))).await;
+        screens.draw(&app, &format!("{look}-fullscreen-lyrics"));
+        send(&mut app, Message::FullScreen(FsMsg::Close)).await;
+        send(
+            &mut app,
+            Message::Tick(Instant::now() + Duration::from_secs(1)),
+        )
+        .await;
+
         let mini = window::Id::unique();
         app.mini_window = Some(mini);
         let size = mini_window_settings().size;
@@ -1005,4 +1018,197 @@ async fn media_keys_and_the_tray_drive_the_player() {
     assert_eq!(press(back).await.position_ms, 0);
     let before = press(DesktopEvent::VolumeDown).await.volume;
     assert!(press(DesktopEvent::VolumeUp).await.volume > before);
+}
+
+/// Plays a track with lyrics, opens the full-screen player with F11 and lets it finish opening.
+async fn open_full_screen(app: &mut App) {
+    let with_lyrics = app.playback.queue.iter().position(|t| t.has_lyrics);
+    send(
+        app,
+        Message::Player(PlayerCommand::JumpTo(with_lyrics.unwrap())),
+    )
+    .await;
+    sync(app).await;
+    send(
+        app,
+        key(
+            keyboard::Key::Named(keyboard::key::Named::F11),
+            keyboard::Modifiers::empty(),
+        ),
+    )
+    .await;
+    show(app).await;
+    // Opened, the mouse resting since: the controls are still there.
+    let opened = app.full_screen.as_ref().unwrap().opened;
+    send(app, Message::Tick(opened + Duration::from_secs(1))).await;
+}
+
+#[tokio::test]
+async fn the_full_screen_player_builds_on_mock_data() {
+    use keyboard::key::Named;
+    use keyboard::{Key, Modifiers};
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    open_full_screen(&mut app).await;
+    let animations = app.settings.appearance.animations;
+    let fs = app.full_screen.as_ref().expect("F11 opens it");
+    assert!(fs.os, "F11 also fills the screen");
+    assert!(fs.covers(animations), "open, it is drawn alone");
+    let track = app.playback.track.clone().unwrap();
+    assert!(
+        app.backdrops.get(&track.album.cover.md5).is_some(),
+        "the blurred cover is made for the track"
+    );
+    assert!(matches!(&fs.backdrop, Layer::Blur(md5, _) if *md5 == track.album.cover.md5));
+
+    // The window's own parts are hidden; the track, its controls and what comes next show.
+    let mut ui = simulate(&app);
+    assert!(ui.find("Home").is_err(), "no sidebar");
+    assert!(ui.find(track.album.title.as_str()).is_ok());
+    assert!(ui.find("Next up").is_ok());
+    let next: Vec<_> = app.up_next(crate::ui::now_playing::UP_NEXT).collect();
+    assert_eq!(next.len(), 5);
+    for (_, t) in &next {
+        ui.find(crate::ui::widgets::ellipsize(&t.title, 28).as_str())
+            .expect("listed in up next");
+    }
+    // A click on one plays it.
+    let (index, first) = next[0];
+    ui.click(crate::ui::widgets::ellipsize(&first.title, 28).as_str())
+        .unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Message::PlayFrom(TrackSource::Queue, i)] if *i == index),
+        "{messages:?}"
+    );
+
+    // The lyrics, the current line in the middle.
+    send(&mut app, Message::FullScreen(FsMsg::View(FsView::Lyrics))).await;
+    let lyrics = app.lyrics[&track.id].get().unwrap().clone().unwrap();
+    let third = &lyrics.synced[3];
+    send(
+        &mut app,
+        Message::Backend(BackendEvent::Player(PlayerEvent::Position {
+            position_ms: third.start_ms,
+            duration_ms: 200_000,
+        })),
+    )
+    .await;
+    let mut ui = simulate(&app);
+    let line = ui
+        .find(third.text.as_str())
+        .unwrap()
+        .visible_bounds()
+        .unwrap();
+    let height = main_window_settings().size.height;
+    assert!(
+        (line.center_y() - height / 2.0).abs() < 60.0,
+        "{line:?} is not centred"
+    );
+    // A click on another line goes there.
+    let fourth = &lyrics.synced[4];
+    ui.click(fourth.text.as_str()).unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(messages.as_slice(), [Message::Player(PlayerCommand::Seek(ms))] if *ms == fourth.start_ms),
+        "{messages:?}"
+    );
+
+    // The controls go when the mouse rests, and come back when it moves.
+    let moved = app.full_screen.as_ref().unwrap().moved;
+    send(&mut app, Message::Tick(moved + Duration::from_secs(5))).await;
+    assert_eq!(app.full_screen.as_ref().unwrap().controls(animations), 0.0);
+    let mut ui = simulate(&app);
+    assert!(ui.find("Next up").is_err(), "hidden with the controls");
+    ui.point_at(iced::Point::new(400.0, 400.0));
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position: iced::Point::new(410.0, 400.0),
+    })]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(messages
+        .iter()
+        .any(|m| matches!(m, Message::FullScreen(FsMsg::Motion))));
+    send(&mut app, Message::FullScreen(FsMsg::Motion)).await;
+    assert_eq!(app.full_screen.as_ref().unwrap().controls(animations), 1.0);
+
+    // Esc leaves, fading out.
+    send(&mut app, key(Key::Named(Named::Escape), Modifiers::empty())).await;
+    let fs = app.full_screen.as_ref().expect("still fading out");
+    assert!(fs.closing.is_some() && !fs.os);
+    send(
+        &mut app,
+        Message::Tick(Instant::now() + Duration::from_secs(1)),
+    )
+    .await;
+    assert!(app.full_screen.is_none());
+
+    // Opened from the player bar, an artist link closes it and goes there.
+    send(&mut app, Message::FullScreen(FsMsg::Open(false))).await;
+    assert!(!app.full_screen.as_ref().unwrap().os);
+    let artist = track.artists[0].clone();
+    send(&mut app, Message::Navigate(Route::Artist(artist.id))).await;
+    assert!(app.full_screen.as_ref().unwrap().closing.is_some());
+    assert_eq!(app.history.current(), &Route::Artist(artist.id));
+
+    // Without animations, it comes and goes at once.
+    app.settings.appearance.animations = false;
+    send(&mut app, key(Key::Named(Named::F11), Modifiers::empty())).await;
+    assert!(app.full_screen.as_ref().unwrap().covers(false));
+    send(&mut app, key(Key::Named(Named::F11), Modifiers::empty())).await;
+    assert!(app.full_screen.is_none());
+}
+
+#[tokio::test]
+async fn the_player_bar_cover_opens_the_full_screen_player() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Player(PlayerCommand::JumpTo(0))).await;
+    sync(&mut app).await;
+    let mut ui = simulate(&app);
+    // The cover sits at the left of the player bar.
+    let height = main_window_settings().size.height;
+    ui.point_at(iced::Point::new(16.0 + 28.0, height - 44.0));
+    ui.simulate(press(iced::mouse::Button::Left));
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::FullScreen(FsMsg::Open(false))]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_account_menu_opens_readable_in_both_themes() {
+    let png_dir = std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from);
+    for (look, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+        let mut settings = Settings {
+            language: Language::French,
+            ..Settings::default()
+        };
+        settings.appearance.theme = theme;
+        let app = logged_in(settings).await;
+        let fonts = iced::Settings {
+            fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
+            default_font: theme::FONT,
+            ..iced::Settings::default()
+        };
+        let size = main_window_settings().size;
+        let mut ui = Simulator::with_size(fonts, size, app.view(app.main_window.unwrap()));
+        // The picture at the right of the top bar.
+        ui.point_at(iced::Point::new(size.width - 44.0, 38.0));
+        ui.simulate(press(iced::mouse::Button::Left));
+        ui.find("Se déconnecter").expect("the account menu is open");
+        ui.find("Réglages").expect("its entries");
+        if let Some(dir) = &png_dir {
+            ui.point_at(iced::Point::new(size.width - 140.0, 120.0));
+            let snapshot = ui.snapshot(&app.theme(app.main_window.unwrap())).unwrap();
+            snapshot
+                .matches_image(dir.join(format!("{look}-account-menu")))
+                .expect("the PNG is written");
+        }
+    }
 }

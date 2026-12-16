@@ -3,14 +3,14 @@
 //! open, and closes on a click outside, on Escape, or once one of its items is clicked.
 use crate::app::{Ctx, Element, Message};
 use crate::ui::style;
-use crate::ui::theme::{size, space};
+use crate::ui::theme::{size, space, BOLD, FONT, SEMIBOLD};
 use crate::ui::widgets::icons::{icon, Icon};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
 use iced::advanced::renderer;
 use iced::advanced::widget::{self, tree, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, column, container, row, rule, text};
 use iced::{
     keyboard, mouse, Alignment, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
@@ -364,20 +364,34 @@ impl overlay::Overlay<Message, Theme, Renderer> for MenuOverlay<'_, '_> {
     }
 }
 
-/// One entry of a menu.
+/// One entry of a menu: icon and label in the main text colour, an accent tint on hover.
 pub fn item<'a>(cx: &Ctx<'a>, glyph: Icon, label: impl Into<String>, on: Message) -> Element<'a> {
-    let label: String = label.into();
+    entry(cx, glyph, label.into(), false, on)
+}
+
+/// An entry that ends something (logging out): red, with a red tint on hover.
+pub fn danger_item<'a>(
+    cx: &Ctx<'a>,
+    glyph: Icon,
+    label: impl Into<String>,
+    on: Message,
+) -> Element<'a> {
+    entry(cx, glyph, label.into(), true, on)
+}
+
+fn entry<'a>(cx: &Ctx<'a>, glyph: Icon, label: String, danger: bool, on: Message) -> Element<'a> {
+    let color = if danger { cx.pal.danger } else { cx.pal.text };
     button(
         row![
-            icon(glyph, 16.0).color(cx.pal.muted),
-            text(label).size(size::BODY)
+            icon(glyph, 16.0).color(color),
+            text(label).size(size::BODY).color(color)
         ]
         .spacing(space::M)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([space::S, space::M])
-    .style(style::ghost(cx.pal, 6.0))
+    .style(style::menu_item(cx.pal, danger))
     .on_press(on)
     .into()
 }
@@ -396,18 +410,32 @@ pub fn choice<'a>(
         iced::widget::space().width(16).into()
     };
     button(
-        row![mark, text(label).size(size::BODY)]
-            .spacing(space::M)
-            .align_y(Alignment::Center),
+        row![
+            mark,
+            text(label)
+                .size(size::BODY)
+                .color(cx.pal.text)
+                .font(if selected { SEMIBOLD } else { FONT })
+        ]
+        .spacing(space::M)
+        .align_y(Alignment::Center),
     )
     .width(Length::Fill)
     .padding([space::S, space::M])
-    .style(style::ghost(cx.pal, 6.0))
+    .style(style::menu_item(cx.pal, false))
     .on_press(on)
     .into()
 }
 
-/// The floating panel around menu entries.
+/// A thin line between groups of entries.
+pub fn separator<'a>(cx: &Ctx<'a>) -> Element<'a> {
+    container(rule::horizontal(1).style(style::menu_divider(cx.pal)))
+        .padding([space::XS, space::XS])
+        .into()
+}
+
+/// The floating panel around menu entries: a raised surface, lighter than the window, with a
+/// border and a shadow; `title` heads it (the account name, what is being picked).
 pub fn panel<'a>(
     cx: &Ctx<'a>,
     title: Option<String>,
@@ -416,14 +444,58 @@ pub fn panel<'a>(
 ) -> Element<'a> {
     let mut col = column![].spacing(space::XXS);
     if let Some(title) = title {
-        col = col.push(
-            container(text(title).size(size::SMALL).color(cx.pal.faint))
-                .padding([space::XS, space::M]),
-        );
+        col = col
+            .push(
+                container(
+                    text(title)
+                        .size(size::BODY + 1.0)
+                        .font(BOLD)
+                        .color(cx.pal.text)
+                        .wrapping(text::Wrapping::None),
+                )
+                .clip(true)
+                .padding([space::S, space::M]),
+            )
+            .push(separator(cx));
     }
     container(col.extend(items))
         .width(width)
         .padding(space::XS + 2.0)
-        .style(style::elevated(cx.pal))
+        .style(style::menu(cx.pal))
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ui::style::menu_surface;
+    use crate::ui::theme::{luminance, Pal, DEFAULT_ACCENT};
+    use iced::Color;
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let linear = |c: f32| {
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = |c: Color| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+        let (x, y) = (l(a), l(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn menus_are_readable_and_stand_out_in_both_themes() {
+        for dark in [true, false] {
+            let p = Pal::new(dark, DEFAULT_ACCENT);
+            let surface = menu_surface(p);
+            assert!(contrast(p.text, surface) >= 7.0, "dark: {dark}");
+            assert!(contrast(p.danger, surface) >= 3.0, "dark: {dark}");
+            if dark {
+                assert!(luminance(surface) > luminance(p.bg) + 0.1);
+                assert!(luminance(surface) > luminance(p.surface) + 0.08);
+            }
+        }
+    }
 }

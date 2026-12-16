@@ -1,0 +1,352 @@
+//! The full-screen "Now Playing" player: its state, its clock and what opens, changes and
+//! closes it. The view is [`crate::ui::now_playing`].
+use super::*;
+use crate::backdrop;
+use crate::images::Detail;
+use iced::widget::{image, operation};
+
+/// Opening and closing.
+const OPEN: Duration = Duration::from_millis(280);
+/// The backdrop passing from one track to the next.
+const CROSSFADE: Duration = Duration::from_millis(900);
+/// Without the mouse moving, the controls and the cursor go after this…
+const IDLE: Duration = Duration::from_secs(3);
+/// …fading out for this long.
+const HIDE: Duration = Duration::from_millis(500);
+
+/// What the main area of the full-screen player shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FsView {
+    Cover,
+    Lyrics,
+}
+
+#[derive(Debug, Clone)]
+pub enum FsMsg {
+    /// Opens the player; `true` also makes the window fill the screen.
+    Open(bool),
+    Close,
+    /// F11: opens the player filling the screen, or closes it.
+    Toggle,
+    /// The window fills the screen, or goes back to a window.
+    ToggleOs,
+    View(FsView),
+    ToggleUpNext,
+    /// The mouse moved over the player: the controls come back.
+    Motion,
+    /// A backdrop is ready (`None`: it could not be made).
+    Backdrop(String, Option<image::Handle>),
+}
+
+/// What is behind the player.
+#[derive(Debug, Clone)]
+pub enum Layer {
+    /// Nothing known about the cover yet: a plain dark stage.
+    Plain,
+    /// A gradient from the cover's dominant colour, until its blur is ready.
+    Tint(Color),
+    /// The blurred cover, with its md5.
+    Blur(String, image::Handle),
+}
+
+impl Layer {
+    fn same(&self, other: &Layer) -> bool {
+        match (self, other) {
+            (Layer::Plain, Layer::Plain) => true,
+            (Layer::Tint(a), Layer::Tint(b)) => a == b,
+            (Layer::Blur(a, _), Layer::Blur(b, _)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+pub struct FullScreen {
+    pub view: FsView,
+    /// The "up next" list is shown.
+    pub up_next: bool,
+    /// The window fills the screen.
+    pub os: bool,
+    pub opened: Instant,
+    pub closing: Option<Instant>,
+    /// When the mouse last moved.
+    pub moved: Instant,
+    pub backdrop: Layer,
+    /// The backdrop fading out under the new one, and since when.
+    pub previous: Option<(Layer, Instant)>,
+    /// The clock of the animations: the last frame.
+    pub now: Instant,
+}
+
+/// How far along `duration` from `start` the clock is, 0 to 1.
+fn progress(start: Instant, duration: Duration, now: Instant) -> f32 {
+    (now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+impl FullScreen {
+    fn new(now: Instant, os: bool) -> Self {
+        Self {
+            view: FsView::Cover,
+            up_next: true,
+            os,
+            opened: now,
+            closing: None,
+            moved: now,
+            backdrop: Layer::Plain,
+            previous: None,
+            now,
+        }
+    }
+
+    /// How much the player is shown: 0 while closed, 1 once open.
+    pub fn shown(&self, animations: bool) -> f32 {
+        if !animations {
+            return if self.closing.is_some() { 0.0 } else { 1.0 };
+        }
+        match self.closing {
+            Some(since) => 1.0 - ease_out(progress(since, OPEN, self.now)),
+            None => ease_out(progress(self.opened, OPEN, self.now)),
+        }
+    }
+
+    /// Open, and nothing of the window under it shows: it is drawn alone.
+    pub fn covers(&self, animations: bool) -> bool {
+        self.closing.is_none() && self.shown(animations) >= 1.0
+    }
+
+    /// How much the controls are shown: they fade after a while without the mouse moving.
+    pub fn controls(&self, animations: bool) -> f32 {
+        let idle = self.now.saturating_duration_since(self.moved);
+        if idle < IDLE {
+            1.0
+        } else if animations {
+            1.0 - progress(self.moved + IDLE, HIDE, self.now)
+        } else {
+            0.0
+        }
+    }
+
+    /// The backdrop fading out, and how far the new one has come over it.
+    pub fn crossfade(&self, animations: bool) -> Option<(&Layer, f32)> {
+        let (layer, since) = self.previous.as_ref()?;
+        let t = progress(*since, CROSSFADE, self.now);
+        (animations && t < 1.0).then_some((layer, t))
+    }
+
+    /// Something moves: the window redraws on every frame.
+    pub fn animating(&self, animations: bool) -> bool {
+        if !animations {
+            return false;
+        }
+        let controls = self.controls(true);
+        self.closing.is_some()
+            || self.shown(true) < 1.0
+            || self.crossfade(true).is_some()
+            || (controls > 0.0 && controls < 1.0)
+    }
+
+    /// When the clock should tick even with nothing moving: to notice that the mouse rests.
+    pub fn waiting(&self) -> bool {
+        self.closing.is_none() && self.controls(false) > 0.0
+    }
+}
+
+impl App {
+    pub(super) fn on_full_screen(&mut self, msg: FsMsg) -> Task<Message> {
+        let now = Instant::now();
+        match msg {
+            FsMsg::Open(os) => self.open_full_screen(os),
+            FsMsg::Close => self.close_full_screen(true),
+            FsMsg::Toggle => match &self.full_screen {
+                Some(fs) if fs.closing.is_none() => self.close_full_screen(true),
+                _ => self.open_full_screen(true),
+            },
+            FsMsg::ToggleOs => {
+                let Some(fs) = &mut self.full_screen else {
+                    return Task::none();
+                };
+                fs.os = !fs.os;
+                let os = fs.os;
+                self.window_mode(os)
+            }
+            FsMsg::View(view) => {
+                if let Some(fs) = &mut self.full_screen {
+                    fs.view = view;
+                }
+                self.fetch_lyrics()
+            }
+            FsMsg::ToggleUpNext => {
+                if let Some(fs) = &mut self.full_screen {
+                    fs.up_next = !fs.up_next;
+                }
+                Task::none()
+            }
+            FsMsg::Motion => {
+                if let Some(fs) = &mut self.full_screen {
+                    fs.moved = now;
+                    fs.now = now;
+                }
+                Task::none()
+            }
+            FsMsg::Backdrop(md5, handle) => {
+                self.backdrops.insert(md5, handle);
+                self.refresh_backdrop()
+            }
+        }
+    }
+
+    fn open_full_screen(&mut self, os: bool) -> Task<Message> {
+        let now = Instant::now();
+        let mut fs = FullScreen::new(now, os);
+        match self.full_screen.take() {
+            // Already open: only the window can still change.
+            Some(mut open) if open.closing.is_none() => {
+                let fill = os && !open.os;
+                open.os |= os;
+                self.full_screen = Some(open);
+                return if fill {
+                    self.window_mode(true)
+                } else {
+                    Task::none()
+                };
+            }
+            // Closing still: comes back from where it was.
+            Some(old) => {
+                let shown = old.shown(self.settings.appearance.animations);
+                fs.opened = now - OPEN.mul_f32(1.0 - (1.0 - shown).cbrt().min(1.0));
+                fs.backdrop = old.backdrop;
+                fs.view = old.view;
+                fs.up_next = old.up_next;
+            }
+            None => {}
+        }
+        self.full_screen = Some(fs);
+        let mode = if os {
+            self.window_mode(true)
+        } else {
+            Task::none()
+        };
+        Task::batch([mode, self.refresh_backdrop(), self.fetch_lyrics()])
+    }
+
+    /// Closes the player; `back` = to the page under it, whose scroll comes back where it was
+    /// (the page was not drawn meanwhile, and forgot it).
+    fn close_full_screen(&mut self, back: bool) -> Task<Message> {
+        let animations = self.settings.appearance.animations;
+        let Some(fs) = &mut self.full_screen else {
+            return Task::none();
+        };
+        let os = std::mem::take(&mut fs.os);
+        if animations {
+            let now = Instant::now();
+            fs.now = now;
+            fs.closing.get_or_insert(now);
+        } else {
+            self.full_screen = None;
+        }
+        let window = if os {
+            self.window_mode(false)
+        } else {
+            Task::none()
+        };
+        if !back {
+            return window;
+        }
+        let scroll = operation::scroll_to(
+            MAIN_SCROLL,
+            operation::AbsoluteOffset {
+                x: None,
+                y: Some(self.scroll),
+            },
+        );
+        Task::batch([window, scroll])
+    }
+
+    /// Navigating somewhere leaves the player.
+    pub(super) fn leave_full_screen(&mut self) -> Task<Message> {
+        match &self.full_screen {
+            Some(fs) if fs.closing.is_none() => self.close_full_screen(false),
+            _ => Task::none(),
+        }
+    }
+
+    fn window_mode(&self, full: bool) -> Task<Message> {
+        let Some(main) = self.main_window else {
+            return Task::none();
+        };
+        window::set_mode(
+            main,
+            if full {
+                window::Mode::Fullscreen
+            } else {
+                window::Mode::Windowed
+            },
+        )
+    }
+
+    /// Moves the animation clock; a closed player goes once it has faded out.
+    pub(super) fn full_screen_tick(&mut self, now: Instant) {
+        let animations = self.settings.appearance.animations;
+        if let Some(fs) = &mut self.full_screen {
+            fs.now = fs.now.max(now);
+            if fs.closing.is_some() && fs.shown(animations) <= 0.0 {
+                self.full_screen = None;
+            } else if fs.crossfade(animations).is_none() {
+                fs.previous = None;
+            }
+        }
+    }
+
+    /// Shows the current cover's backdrop (crossfading from the last one), and has it made
+    /// when it is missing.
+    pub(super) fn refresh_backdrop(&mut self) -> Task<Message> {
+        let animations = self.settings.appearance.animations;
+        let Some(fs) = &mut self.full_screen else {
+            return Task::none();
+        };
+        let cover = self.playback.track.as_ref().map(|t| &t.album.cover);
+        let wanted = match cover {
+            None => Layer::Plain,
+            Some(cover) => match self.backdrops.get(&cover.md5) {
+                Some(handle) => Layer::Blur(cover.md5.clone(), handle.clone()),
+                None => self.images.color(cover).map_or(Layer::Plain, Layer::Tint),
+            },
+        };
+        if !wanted.same(&fs.backdrop) {
+            let now = Instant::now();
+            let old = std::mem::replace(&mut fs.backdrop, wanted);
+            // Opening, there is nothing to fade from.
+            let opening = fs.closing.is_none() && fs.shown(animations) < 1.0;
+            fs.previous = (animations && !opening).then_some((old, now));
+            fs.now = fs.now.max(now);
+        }
+        let Some(cover) = cover else {
+            return Task::none();
+        };
+        let Some((handle, _)) = self.images.get(cover, Detail::Full) else {
+            // On its way since the track changed; this runs again when it comes.
+            return self.images.want(&self.backend, cover, Detail::Full);
+        };
+        if !self.backdrops.start(&cover.md5) {
+            return Task::none();
+        }
+        let md5 = cover.md5.clone();
+        Task::perform(backdrop::make(handle.clone()), move |made| {
+            Message::FullScreen(FsMsg::Backdrop(md5.clone(), made))
+        })
+    }
+
+    /// The tracks after the current one, with their place in the queue.
+    pub fn up_next(&self, count: usize) -> impl Iterator<Item = (usize, &Track)> {
+        let start = self.playback.index.map_or(0, |i| i + 1);
+        self.playback
+            .queue
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(count)
+    }
+}
