@@ -4,8 +4,8 @@
 //! secondary controls. "Up next" slides in from the right over it, on demand, without moving it.
 //! Its state is [`crate::app::FullScreen`].
 //!
-//! It is always dark, whatever the theme: it sits on the darkened cover. While it opens or
-//! closes, every colour is seen through how far along it is ([`Pal::faded`]); the controls fade
+//! It is always dark: it sits on the darkened cover, in the colours of the theme when the theme
+//! is dark, of Sombre otherwise ([`Pal::stage`]). While it opens or closes, every colour is seen through how far along it is ([`Pal::faded`]); the controls fade
 //! the same way once the mouse rests.
 use crate::app::TrackSource;
 use crate::app::{App, Ctx, Element, FsMsg, FsView, FullScreen, Layer, Loadable, Message};
@@ -65,13 +65,6 @@ pub const SIDE: f32 = 340.0;
 const SIDE_MARGIN: f32 = space::L;
 /// How many tracks "up next" lists at most: past them, how many more there are.
 pub const UP_NEXT: usize = 500;
-/// The window behind everything.
-const STAGE: Color = Color {
-    r: 0x09 as f32 / 255.0,
-    g: 0x08 as f32 / 255.0,
-    b: 0x0C as f32 / 255.0,
-    a: 1.0,
-};
 /// Lyrics: type size, height of one row of text, room around each line, widest column.
 const LYRIC: f32 = 30.0;
 const LYRIC_ROW: f32 = 40.0;
@@ -101,7 +94,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
     let animations = cx.animations;
     let shown = fs.shown(animations);
     let controls = fs.controls(animations);
-    let stage = Pal::new(true, cx.pal.accent);
+    let stage = cx.pal.stage();
     let info = Ctx {
         pal: stage.faded(shown),
         ..*cx
@@ -117,7 +110,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
 
     let centre =
         responsive(move |room: Size| centre(app, &info, &ctl, fs, room, rise, shown, interactive));
-    let mut layers = vec![backdrop(fs, shown, animations), centre.into()];
+    let mut layers = vec![backdrop(stage, fs, shown, animations), centre.into()];
     if interactive {
         layers.push(column![top_bar(app, &ctl, fs), gap().height(Length::Fill)].into());
     }
@@ -147,8 +140,8 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
 }
 
 /// The blurred cover (or a gradient of its colour), fading from the last one, under a scrim
-/// that keeps the text readable.
-fn backdrop<'a>(fs: &FullScreen, shown: f32, animations: bool) -> Element<'a> {
+/// that keeps the text readable; all of it on the window colour of `stage`.
+fn backdrop<'a>(stage: Pal, fs: &FullScreen, shown: f32, animations: bool) -> Element<'a> {
     let fill = |color: Color| -> Element<'a> {
         container(gap())
             .width(Length::Fill)
@@ -156,18 +149,18 @@ fn backdrop<'a>(fs: &FullScreen, shown: f32, animations: bool) -> Element<'a> {
             .style(style::filled(color, 0.0))
             .into()
     };
-    let mut layers = vec![fill(alpha(STAGE, shown))];
+    let mut layers = vec![fill(alpha(stage.bg, shown))];
     match fs.crossfade(animations) {
         Some((previous, t)) => {
-            layers.push(layer(previous, shown));
-            layers.push(layer(&fs.backdrop, shown * t));
+            layers.push(layer(stage, previous, shown));
+            layers.push(layer(stage, &fs.backdrop, shown * t));
         }
-        None => layers.push(layer(&fs.backdrop, shown)),
+        None => layers.push(layer(stage, &fs.backdrop, shown)),
     }
     let scrim = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgba(0.0, 0.0, 0.0, 0.30 * shown))
-        .add_stop(0.5, Color::from_rgba(0.0, 0.0, 0.0, 0.36 * shown))
-        .add_stop(1.0, Color::from_rgba(0.0, 0.0, 0.0, 0.62 * shown));
+        .add_stop(0.0, alpha(stage.shade, 0.30 * shown))
+        .add_stop(0.5, alpha(stage.shade, 0.36 * shown))
+        .add_stop(1.0, alpha(stage.shade, 0.62 * shown));
     layers.push(
         container(gap())
             .width(Length::Fill)
@@ -181,7 +174,7 @@ fn backdrop<'a>(fs: &FullScreen, shown: f32, animations: bool) -> Element<'a> {
     stack(layers).into()
 }
 
-fn layer<'a>(layer: &Layer, opacity: f32) -> Element<'a> {
+fn layer<'a>(stage: Pal, layer: &Layer, opacity: f32) -> Element<'a> {
     match layer {
         Layer::Plain => gap().into(),
         Layer::Blur(_, handle) => image(handle.clone())
@@ -193,8 +186,8 @@ fn layer<'a>(layer: &Layer, opacity: f32) -> Element<'a> {
         Layer::Tint(color) => {
             let color = *color;
             let tint = gradient::Linear::new(Radians(std::f32::consts::PI * 0.8))
-                .add_stop(0.0, alpha(mix(color, Color::BLACK, 0.3), opacity))
-                .add_stop(1.0, alpha(mix(color, STAGE, 0.88), opacity));
+                .add_stop(0.0, alpha(mix(color, stage.shade, 0.3), opacity))
+                .add_stop(1.0, alpha(mix(color, stage.bg, 0.88), opacity));
             container(gap())
                 .width(Length::Fill)
                 .height(Length::Fill)
@@ -274,17 +267,13 @@ fn centre<'a>(
 /// The cover, lifted off the backdrop by a soft shadow.
 fn big_cover<'a>(cx: &Ctx<'a>, track: &Track, side: f32, shown: f32) -> Element<'a> {
     let r = (side * 0.025).clamp(6.0, 14.0);
+    let shade = cx.pal.shade;
     container(art_faded(cx, &track.album.cover, side, r, shown))
         .style(move |_| container::Style {
-            background: Some(Background::Color(Color::from_rgba(
-                0.0,
-                0.0,
-                0.0,
-                0.3 * shown,
-            ))),
+            background: Some(Background::Color(alpha(shade, 0.3 * shown))),
             border: iced::border::rounded(r),
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.55 * shown),
+                color: alpha(shade, 0.55 * shown),
                 offset: Vector::new(0.0, 24.0),
                 blur_radius: 64.0,
             },
@@ -816,20 +805,20 @@ fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32, slid: f32) -> Element<'
     .style(style::scroll_quiet(pal));
     let a = pal.text.a;
     let surface = gradient::Linear::new(Radians(std::f32::consts::PI))
-        .add_stop(0.0, Color::from_rgba(0.07, 0.065, 0.09, 0.86 * a))
-        .add_stop(1.0, Color::from_rgba(0.045, 0.04, 0.06, 0.93 * a));
+        .add_stop(0.0, alpha(pal.surface, 0.86 * a))
+        .add_stop(1.0, alpha(pal.bg, 0.93 * a));
     let panel = container(column![header, body])
         .width(SIDE)
         .height(Length::Fill)
         .style(move |_| container::Style {
             background: Some(Background::Gradient(surface.into())),
             border: Border {
-                color: alpha(Color::WHITE, 0.09 * a),
+                color: alpha(pal.glass, 0.09 * a),
                 width: 1.0,
                 radius: 18.0.into(),
             },
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.45 * a),
+                color: alpha(pal.shade, 0.45 * a),
                 offset: Vector::new(0.0, 16.0),
                 blur_radius: 48.0,
             },

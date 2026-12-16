@@ -1,11 +1,16 @@
-//! Settings page. Every change is applied at once (live) and saved shortly after.
+//! Settings page. Every change is applied at once (live) and saved shortly after. Under every
+//! section, "À propos".
+mod about;
+mod look;
 mod sections;
 
 use crate::app::{App, Ctx, Element, Message};
 use crate::pages::{padded, page_title};
 use crate::ui::style;
 use crate::ui::theme::{size, space};
-use dz_core::settings::{Language, ThemeMode, UpdateChannel};
+use dz_core::settings::{
+    AppIcon, Appearance, Language, StartPage, ThemePreset, UpdateChannel, WindowBackdrop,
+};
 use dz_core::{AudioQuality, Settings};
 use iced::widget::{button, column, row, text};
 use std::path::PathBuf;
@@ -51,12 +56,15 @@ impl SettingsSection {
 /// One change to the settings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SettingsMsg {
-    Theme(ThemeMode),
+    Theme(ThemePreset),
     Accent(String),
     DynamicAccent(bool),
     Scale(f32),
     CompactLists(bool),
     Animations(bool),
+    Backdrop(WindowBackdrop),
+    AppIcon(AppIcon),
+    StartPage(StartPage),
 
     OutputDevice(Option<String>),
     StreamingQuality(AudioQuality),
@@ -192,9 +200,15 @@ pub fn apply(s: &mut Settings, msg: SettingsMsg) {
             }
         }
         SettingsMsg::DynamicAccent(on) => s.appearance.dynamic_accent = on,
-        SettingsMsg::Scale(scale) => s.appearance.scale = scale.clamp(0.75, 2.0),
+        SettingsMsg::Scale(scale) => {
+            let range = Appearance::SCALES;
+            s.appearance.scale = scale.clamp(*range.start(), *range.end());
+        }
         SettingsMsg::CompactLists(on) => s.appearance.compact_lists = on,
         SettingsMsg::Animations(on) => s.appearance.animations = on,
+        SettingsMsg::Backdrop(backdrop) => s.appearance.backdrop = backdrop,
+        SettingsMsg::AppIcon(icon) => s.appearance.app_icon = icon,
+        SettingsMsg::StartPage(page) => s.appearance.start_page = page,
 
         SettingsMsg::OutputDevice(device) => s.audio.output_device = device,
         SettingsMsg::StreamingQuality(q) => s.audio.streaming_quality = q,
@@ -255,7 +269,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     .wrap()
     .vertical_spacing(space::S);
     let body = match app.settings_section {
-        SettingsSection::Appearance => sections::appearance(app, cx),
+        SettingsSection::Appearance => look::view(app, cx),
         SettingsSection::Audio => sections::audio(app, cx),
         SettingsSection::Discord => sections::discord(app, cx),
         SettingsSection::Downloads => sections::downloads(app, cx),
@@ -265,8 +279,13 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         SettingsSection::Account => sections::account(app, cx),
     };
     padded(
-        column![page_title(cx.t("nav.settings")), tabs, body]
-            .spacing(space::XL)
-            .max_width(920),
+        column![
+            page_title(cx.t("nav.settings")),
+            tabs,
+            body,
+            about::view(app, cx)
+        ]
+        .spacing(space::XL)
+        .max_width(920),
     )
 }

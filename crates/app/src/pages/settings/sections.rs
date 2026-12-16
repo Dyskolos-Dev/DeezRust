@@ -1,28 +1,28 @@
-//! The settings sections, one function each.
+//! The settings sections, one function each ("Personnalisation" has a module of its own).
 use super::{EqPreset, SettingsMsg};
 use crate::app::{App, Ctx, Element, LoginMsg, Message, Session};
 use crate::backend::UpdateStatus;
 use crate::ui::style;
-use crate::ui::theme::{self, radius, size, space, SEMIBOLD};
+use crate::ui::theme::{radius, size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::{danger, link, primary, secondary};
 use crate::ui::widgets::controls::{group, segmented, setting_row, slider_row, toggle_row};
 use crate::ui::widgets::cover::art;
-use crate::ui::widgets::icons::{icon, Icon};
-use dz_core::settings::{Language, ThemeMode, UpdateChannel};
+use crate::ui::widgets::icons::Icon;
+use dz_core::settings::{Language, UpdateChannel};
 use dz_core::AudioQuality;
-use iced::widget::{button, column, container, pick_list, row, text, text_input, vertical_slider};
-use iced::{Alignment, Element as IcedElement, Length};
+use iced::widget::{column, container, pick_list, row, text, vertical_slider};
+use iced::{Alignment, Color, Length};
 use std::fmt;
 
-fn s(msg: SettingsMsg) -> Message {
+pub(super) fn s(msg: SettingsMsg) -> Message {
     Message::Settings(msg)
 }
 
 /// A pick-list option with a translated label.
 #[derive(Debug, Clone, PartialEq)]
-struct Choice<T> {
-    value: T,
-    label: String,
+pub(super) struct Choice<T> {
+    pub value: T,
+    pub label: String,
 }
 
 impl<T> fmt::Display for Choice<T> {
@@ -31,7 +31,7 @@ impl<T> fmt::Display for Choice<T> {
     }
 }
 
-fn stack<'a>(groups: Vec<Element<'a>>) -> Element<'a> {
+pub(super) fn stack<'a>(groups: Vec<Element<'a>>) -> Element<'a> {
     column(groups).spacing(space::XXL).into()
 }
 
@@ -41,110 +41,6 @@ fn quality_options(cx: &Ctx<'_>) -> Vec<(AudioQuality, String)> {
         (AudioQuality::Mp3_320, cx.t("quality.mp3_320").to_owned()),
         (AudioQuality::Flac, cx.t("quality.flac").to_owned()),
     ]
-}
-
-pub fn appearance<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
-    let a = &app.settings.appearance;
-    let pal = cx.pal;
-    let theme = segmented(
-        cx,
-        vec![
-            (ThemeMode::Dark, cx.t("settings.theme.dark").to_owned()),
-            (ThemeMode::Light, cx.t("settings.theme.light").to_owned()),
-            (ThemeMode::System, cx.t("settings.theme.system").to_owned()),
-        ],
-        a.theme,
-        |t| s(SettingsMsg::Theme(t)),
-    );
-    let swatches = row(theme::ACCENTS.iter().map(|hex| {
-        let color = theme::parse_hex(hex).unwrap_or(theme::DEFAULT_ACCENT);
-        let selected = a.accent.eq_ignore_ascii_case(hex);
-        button(
-            container(if selected {
-                IcedElement::from(icon(Icon::Check, 14.0).color(pal.on_accent))
-            } else {
-                iced::widget::space().into()
-            })
-            .center(26),
-        )
-        .padding(0)
-        .style(style::swatch(pal, color, selected))
-        .on_press(s(SettingsMsg::Accent((*hex).to_owned())))
-        .into()
-    }))
-    .spacing(space::S)
-    .align_y(Alignment::Center);
-    let hex = text_input("#A238FF", &app.accent_input)
-        .on_input(Message::AccentInput)
-        .width(104)
-        .padding([space::XS + 2.0, space::M])
-        .size(size::SMALL + 0.5)
-        .style(style::field(pal));
-    let accent = row![swatches, hex]
-        .spacing(space::L)
-        .align_y(Alignment::Center);
-    let scale = segmented(
-        cx,
-        [0.9f32, 1.0, 1.1, 1.25, 1.5]
-            .iter()
-            .map(|v| {
-                (
-                    (v * 100.0).round() as u32,
-                    format!("{} %", (v * 100.0).round()),
-                )
-            })
-            .collect(),
-        (a.scale * 100.0).round() as u32,
-        |v| s(SettingsMsg::Scale(v as f32 / 100.0)),
-    );
-    stack(vec![
-        group(
-            cx,
-            cx.t("settings.appearance.look"),
-            vec![
-                setting_row(cx, cx.t("settings.theme"), None, theme),
-                setting_row(
-                    cx,
-                    cx.t("settings.accent"),
-                    Some(cx.t("settings.accent_desc")),
-                    accent,
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.dynamic_accent"),
-                    Some(cx.t("settings.dynamic_accent_desc")),
-                    a.dynamic_accent,
-                    Some(|v| s(SettingsMsg::DynamicAccent(v))),
-                ),
-            ],
-        ),
-        group(
-            cx,
-            cx.t("settings.appearance.layout"),
-            vec![
-                setting_row(
-                    cx,
-                    cx.t("settings.scale"),
-                    Some(cx.t("settings.scale_desc")),
-                    scale,
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.compact"),
-                    Some(cx.t("settings.compact_desc")),
-                    a.compact_lists,
-                    Some(|v| s(SettingsMsg::CompactLists(v))),
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.animations"),
-                    Some(cx.t("settings.animations_desc")),
-                    a.animations,
-                    Some(|v| s(SettingsMsg::Animations(v))),
-                ),
-            ],
-        ),
-    ])
 }
 
 fn equalizer<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
@@ -503,16 +399,16 @@ pub fn downloads<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     ])
 }
 
-pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
-    let u = &app.settings.updates;
+/// Where the updates are, in a line and its colour; empty before any check.
+pub(super) fn update_status(app: &App, cx: &Ctx<'_>) -> (String, Color) {
     let pal = cx.pal;
-    let (status, color): (String, _) = match &app.update_status {
+    match &app.update_status {
         UpdateStatus::Idle => (String::new(), pal.muted),
         UpdateStatus::Checking => (cx.t("updates.checking").to_owned(), pal.muted),
         UpdateStatus::UpToDate => (cx.t("updates.up_to_date").to_owned(), pal.success),
         UpdateStatus::Available { version, .. } => (
             cx.i18n.tf("updates.available", &[("version", version)]),
-            pal.accent,
+            pal.accent_text,
         ),
         UpdateStatus::Downloading { version, progress } => (
             cx.i18n.tf(
@@ -522,10 +418,10 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                     ("percent", &format!("{:.0}", progress * 100.0)),
                 ],
             ),
-            pal.accent,
+            pal.accent_text,
         ),
         UpdateStatus::Ready { version, .. } => {
-            let key = if u.auto_install {
+            let key = if app.settings.updates.auto_install {
                 "updates.ready_on_exit"
             } else {
                 "updates.ready"
@@ -533,7 +429,13 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             (cx.i18n.tf(key, &[("version", version)]), pal.success)
         }
         UpdateStatus::Failed(e) => (cx.i18n.tf("updates.failed", &[("error", e)]), pal.danger),
-    };
+    }
+}
+
+pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let u = &app.settings.updates;
+    let pal = cx.pal;
+    let (status, color) = update_status(app, cx);
     let busy = matches!(
         app.update_status,
         UpdateStatus::Checking | UpdateStatus::Downloading { .. }
@@ -577,7 +479,7 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 pal,
                 cx.t("updates.notes"),
                 size::SMALL + 0.5,
-                pal.accent,
+                pal.accent_text,
                 show,
             )
         });
@@ -771,7 +673,7 @@ pub fn account<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                     .unwrap_or_else(|| cx.t("account.free").to_owned())
             )
             .size(size::BODY)
-            .color(pal.accent),
+            .color(pal.accent_text),
             text(cx.i18n.tf(
                 "account.details",
                 &[

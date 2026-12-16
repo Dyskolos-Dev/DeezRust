@@ -3,6 +3,7 @@ pub mod brand;
 pub mod dialog;
 pub mod mini;
 pub mod now_playing;
+pub mod palette;
 pub mod player_bar;
 pub mod shell;
 pub mod style;

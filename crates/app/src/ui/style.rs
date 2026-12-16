@@ -1,5 +1,5 @@
 //! Widget styles built from a [`Pal`]. Each function returns a closure for `.style(…)`.
-use super::theme::{alpha, mix, radius, Pal};
+use super::theme::{alpha, mix, on_color, radius, Pal, ON_MEDIA};
 use iced::widget::{
     button, container, overlay::menu, pick_list, progress_bar, rule, scrollable,
     slider as slider_w, text_input, toggler,
@@ -139,17 +139,37 @@ pub fn chip(p: Pal, active: bool) -> ButtonStyle {
 pub fn segment(p: Pal, active: bool) -> ButtonStyle {
     Box::new(move |_, status| {
         let mut s = match (active, status) {
+            (true, button::Status::Disabled) => btn(Some(p.elevated), p.faint, radius::S),
             (true, _) => btn(Some(p.elevated), p.text, radius::S),
             (false, button::Status::Hovered) => btn(Some(p.hover), p.text, radius::S),
+            (false, button::Status::Disabled) => btn(None, p.faint, radius::S),
             _ => btn(None, p.muted, radius::S),
         };
         if active {
             s.shadow = Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.25),
+                color: alpha(p.shade, 0.25),
                 offset: Vector::new(0.0, 1.0),
                 blur_radius: 4.0,
             };
         }
+        s
+    })
+}
+
+/// A choice shown as a picture (theme previews, app icons): outlined, in the accent once chosen.
+pub fn choice_card(p: Pal, chosen: bool) -> ButtonStyle {
+    Box::new(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let mut s = btn(hovered.then_some(p.hover), p.text, radius::L);
+        s.border = Border {
+            color: match (chosen, hovered) {
+                (true, _) => p.accent,
+                (false, true) => p.muted,
+                (false, false) => p.border,
+            },
+            width: 2.0,
+            radius: radius::L.into(),
+        };
         s
     })
 }
@@ -173,7 +193,7 @@ pub fn card(p: Pal) -> ButtonStyle {
 /// Track rows: hover tint, accent text for the playing row.
 pub fn row(p: Pal, playing: bool) -> ButtonStyle {
     Box::new(move |_, status| {
-        let text = if playing { p.accent } else { p.text };
+        let text = if playing { p.accent_text } else { p.text };
         match status {
             button::Status::Hovered => btn(Some(p.hover), text, radius::S),
             button::Status::Pressed => btn(Some(p.pressed), text, radius::S),
@@ -186,7 +206,7 @@ pub fn row(p: Pal, playing: bool) -> ButtonStyle {
 pub fn swatch(p: Pal, color: Color, selected: bool) -> ButtonStyle {
     Box::new(move |_, status| button::Style {
         background: Some(Background::Color(color)),
-        text_color: Color::WHITE,
+        text_color: on_color(color),
         border: Border {
             color: if selected {
                 p.text
@@ -216,7 +236,7 @@ pub fn fab(p: Pal) -> ButtonStyle {
             text_color: p.on_accent,
             border: border::rounded(radius::PILL),
             shadow: Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
+                color: alpha(p.shade, 0.35),
                 offset: Vector::new(0.0, 6.0),
                 blur_radius: 14.0,
             },
@@ -240,7 +260,11 @@ pub fn transport(p: Pal) -> ButtonStyle {
 pub fn panel(p: Pal) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(p.surface)),
-        border: border::rounded(radius::L),
+        border: Border {
+            color: p.panel_edge,
+            width: if p.panel_edge.a > 0.0 { 1.0 } else { 0.0 },
+            radius: radius::L.into(),
+        },
         text_color: Some(p.text),
         ..container::Style::default()
     }
@@ -271,7 +295,7 @@ pub fn elevated(p: Pal) -> impl Fn(&Theme) -> container::Style {
             radius: radius::M.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.5 } else { 0.18 }),
+            color: alpha(p.shade, if p.dark { 0.5 } else { 0.18 }),
             offset: Vector::new(0.0, 8.0),
             blur_radius: 24.0,
         },
@@ -280,35 +304,23 @@ pub fn elevated(p: Pal) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The surface of context menus: clearly lighter than the window in the dark theme, white in
+/// The surface of context menus: clearly lighter than the window in the dark themes, white in
 /// the light one, with a visible edge and a deep shadow.
 pub fn menu(p: Pal) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(menu_surface(p))),
+        background: Some(Background::Color(p.menu)),
         border: Border {
-            color: if p.dark {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.14)
-            } else {
-                Color::from_rgba(0.0, 0.0, 0.0, 0.12)
-            },
+            color: p.edge,
             width: 1.0,
             radius: radius::M.into(),
         },
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, if p.dark { 0.6 } else { 0.2 }),
+            color: alpha(p.shade, if p.dark { 0.6 } else { 0.2 }),
             offset: Vector::new(0.0, 10.0),
             blur_radius: 30.0,
         },
         text_color: Some(p.text),
         snap: true,
-    }
-}
-
-pub fn menu_surface(p: Pal) -> Color {
-    if p.dark {
-        mix(p.elevated, Color::WHITE, 0.05)
-    } else {
-        p.elevated
     }
 }
 
@@ -332,11 +344,7 @@ pub fn menu_item(p: Pal, danger: bool) -> ButtonStyle {
 
 pub fn menu_divider(p: Pal) -> impl Fn(&Theme) -> rule::Style {
     move |_| rule::Style {
-        color: if p.dark {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.1)
-        } else {
-            Color::from_rgba(0.0, 0.0, 0.0, 0.08)
-        },
+        color: alpha(p.edge, p.edge.a * 0.7),
         radius: 0.0.into(),
         fill_mode: rule::FillMode::Full,
         snap: true,
@@ -346,9 +354,9 @@ pub fn menu_divider(p: Pal) -> impl Fn(&Theme) -> rule::Style {
 /// A translucent panel over the full-screen player's backdrop.
 pub fn glass(p: Pal) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(Background::Color(alpha(Color::WHITE, 0.07 * p.text.a))),
+        background: Some(Background::Color(alpha(p.glass, 0.07 * p.text.a))),
         border: Border {
-            color: alpha(Color::WHITE, 0.1 * p.text.a),
+            color: alpha(p.glass, 0.1 * p.text.a),
             width: 1.0,
             radius: radius::L.into(),
         },
@@ -362,9 +370,9 @@ pub fn glass_segment(p: Pal, active: bool) -> ButtonStyle {
     Box::new(move |_, status| {
         let a = p.text.a;
         match (active, status) {
-            (true, _) => btn(Some(alpha(Color::WHITE, 0.2 * a)), p.text, radius::L - 3.0),
+            (true, _) => btn(Some(alpha(p.glass, 0.2 * a)), p.text, radius::L - 3.0),
             (false, button::Status::Hovered) => {
-                btn(Some(alpha(Color::WHITE, 0.08 * a)), p.text, radius::L - 3.0)
+                btn(Some(alpha(p.glass, 0.08 * a)), p.text, radius::L - 3.0)
             }
             (false, button::Status::Disabled) => btn(None, p.faint, radius::L - 3.0),
             _ => btn(None, p.muted, radius::L - 3.0),
@@ -377,8 +385,8 @@ pub fn glass_row(p: Pal) -> ButtonStyle {
     Box::new(move |_, status| {
         let a = p.text.a;
         match status {
-            button::Status::Hovered => btn(Some(alpha(Color::WHITE, 0.09 * a)), p.text, radius::M),
-            button::Status::Pressed => btn(Some(alpha(Color::WHITE, 0.14 * a)), p.text, radius::M),
+            button::Status::Hovered => btn(Some(alpha(p.glass, 0.09 * a)), p.text, radius::M),
+            button::Status::Pressed => btn(Some(alpha(p.glass, 0.14 * a)), p.text, radius::M),
             _ => btn(None, p.text, radius::M),
         }
     })
@@ -390,6 +398,25 @@ pub fn segmented_track(p: Pal) -> impl Fn(&Theme) -> container::Style {
         border: border::rounded(radius::M),
         ..container::Style::default()
     }
+}
+
+/// The dim behind a dialog.
+pub fn scrim(p: Pal) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(alpha(p.shade, 0.55))),
+        ..container::Style::default()
+    }
+}
+
+/// A tile of a fixed colour (search genres): lighter under the mouse.
+pub fn media_tile(color: Color) -> ButtonStyle {
+    Box::new(move |_, status| {
+        let fill = match status {
+            button::Status::Hovered | button::Status::Pressed => mix(color, ON_MEDIA, 0.1),
+            _ => color,
+        };
+        btn(Some(fill), ON_MEDIA, radius::L)
+    })
 }
 
 pub fn filled(color: Color, r: f32) -> impl Fn(&Theme) -> container::Style {
@@ -508,7 +535,7 @@ pub fn toggle(p: Pal) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
             }),
             background_border_width: 0.0,
             background_border_color: Color::TRANSPARENT,
-            foreground: Background::Color(Color::WHITE),
+            foreground: Background::Color(p.knob),
             foreground_border_width: 0.0,
             foreground_border_color: Color::TRANSPARENT,
             text_color: Some(p.text),
@@ -596,7 +623,7 @@ pub fn pick_menu(p: Pal) -> impl Fn(&Theme) -> menu::Style {
         selected_text_color: p.on_accent,
         selected_background: Background::Color(p.accent),
         shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.4),
+            color: alpha(p.shade, 0.4),
             offset: Vector::new(0.0, 6.0),
             blur_radius: 18.0,
         },

@@ -6,95 +6,59 @@ use crate::app::Message;
 use crate::ui::theme::{size, Pal, BOLD};
 use crate::ui::widgets::buttons::link;
 use crate::ui::widgets::icons::{solid, Solid};
+pub use dz_core::settings::AppIcon;
 use iced::widget::{column, container, row, svg, text};
 use iced::{window, Alignment, Color, Element, Length, Task};
 
 /// Rouille, the brand colour (also the default accent).
 pub const ROUILLE: Color = crate::ui::theme::DEFAULT_ACCENT;
 
-/// The wordmark: lowercase, Inter Bold, letter-spacing -0.05em. Inter is not bundled and iced
-/// has no letter-spacing, so the app's own bold face stands in for it.
-pub const WORDMARK: &str = "deezrust";
+/// The wordmark, with its two capitals. The designer set it in Inter Bold at -0.05em; Inter is not
+/// bundled and iced has no letter-spacing, so the app's own bold face stands in for it.
+pub const WORDMARK: &str = "DeezRust";
 /// The tagline, as written by the designer (it is not translated).
 pub const TAGLINE: &str = "Le son, en version Rust.";
 
 /// The author's site, where the credits line leads.
 pub const AUTHOR_URL: &str = "https://dyskolos.fr";
+/// The project's page, and where to report a problem.
+pub const REPO_URL: &str = "https://github.com/Dyskolos-Dev/DeezRust";
+pub const ISSUES_URL: &str = "https://github.com/Dyskolos-Dev/DeezRust/issues/new";
 
-/// Which flavour of the app icon to show (window, tray).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum IconVariant {
-    /// White glyph on the Rouille squircle: the default.
-    #[default]
-    Signature,
-    /// Rouille glyph on an Encre squircle.
-    Dark,
-    /// Encre glyph on a white squircle.
-    Light,
-    /// Monochrome, for tinted surfaces.
-    Tinted,
+fn svg_bytes(icon: AppIcon) -> &'static [u8] {
+    match icon {
+        AppIcon::Signature => include_bytes!("../../../../assets/brand/icon.svg"),
+        AppIcon::Dark => include_bytes!("../../../../assets/brand/icon-dark.svg"),
+        AppIcon::Light => include_bytes!("../../../../assets/brand/icon-light.svg"),
+        AppIcon::Tinted => include_bytes!("../../../../assets/brand/icon-tinted.svg"),
+    }
 }
 
-impl IconVariant {
-    // Used by the "app icon" setting, which a later task adds.
-    #[allow(dead_code)]
-    pub const ALL: [IconVariant; 4] = [
-        IconVariant::Signature,
-        IconVariant::Dark,
-        IconVariant::Light,
-        IconVariant::Tinted,
-    ];
-
-    fn svg_bytes(self) -> &'static [u8] {
-        match self {
-            Self::Signature => include_bytes!("../../../../assets/brand/icon.svg"),
-            Self::Dark => include_bytes!("../../../../assets/brand/icon-dark.svg"),
-            Self::Light => include_bytes!("../../../../assets/brand/icon-light.svg"),
-            Self::Tinted => include_bytes!("../../../../assets/brand/icon-tinted.svg"),
-        }
-    }
-
-    /// The 256 px PNG, used for windows (title bar, taskbar, Alt-Tab).
-    fn png_bytes(self) -> &'static [u8] {
-        match self {
-            Self::Signature => {
-                include_bytes!("../../../../assets/brand/generated/icon-256.png")
-            }
-            Self::Dark => {
-                include_bytes!("../../../../assets/brand/generated/icon-dark-256.png")
-            }
-            Self::Light => {
-                include_bytes!("../../../../assets/brand/generated/icon-light-256.png")
-            }
-            Self::Tinted => {
-                include_bytes!("../../../../assets/brand/generated/icon-tinted-256.png")
-            }
-        }
-    }
-
-    // Used by the "app icon" setting, which a later task adds.
-    #[allow(dead_code)]
-    /// The 32 px PNG, for the tray (see [`dz_desktop::tray::Tray::set_icon_png`]).
-    pub fn tray_png(self) -> &'static [u8] {
-        match self {
-            Self::Signature => dz_desktop::tray::ICON_SIGNATURE_PNG,
-            Self::Dark => dz_desktop::tray::ICON_DARK_PNG,
-            Self::Light => dz_desktop::tray::ICON_LIGHT_PNG,
-            Self::Tinted => dz_desktop::tray::ICON_TINTED_PNG,
+/// The 256 px PNG, used for windows (title bar, taskbar, Alt-Tab).
+fn png_bytes(icon: AppIcon) -> &'static [u8] {
+    match icon {
+        AppIcon::Signature => include_bytes!("../../../../assets/brand/generated/icon-256.png"),
+        AppIcon::Dark => include_bytes!("../../../../assets/brand/generated/icon-dark-256.png"),
+        AppIcon::Light => include_bytes!("../../../../assets/brand/generated/icon-light-256.png"),
+        AppIcon::Tinted => {
+            include_bytes!("../../../../assets/brand/generated/icon-tinted-256.png")
         }
     }
 }
 
-/// The logo of a variant as an iced SVG handle.
-pub fn icon_handle(variant: IconVariant) -> svg::Handle {
-    svg::Handle::from_memory(variant.svg_bytes())
+/// The 32 px PNG, for the tray (see [`dz_desktop::tray::Tray::set_icon_png`]).
+pub fn tray_png(icon: AppIcon) -> &'static [u8] {
+    match icon {
+        AppIcon::Signature => dz_desktop::tray::ICON_SIGNATURE_PNG,
+        AppIcon::Dark => dz_desktop::tray::ICON_DARK_PNG,
+        AppIcon::Light => dz_desktop::tray::ICON_LIGHT_PNG,
+        AppIcon::Tinted => dz_desktop::tray::ICON_TINTED_PNG,
+    }
 }
 
-// Used by the "app icon" setting, which a later task adds.
-#[allow(dead_code)]
-/// The four variants, to list them (a future "app icon" setting).
-pub fn icon_handles() -> [(IconVariant, svg::Handle); 4] {
-    IconVariant::ALL.map(|v| (v, icon_handle(v)))
+/// The logo in one of its flavours, as an iced SVG handle.
+pub fn icon_handle(icon: AppIcon) -> svg::Handle {
+    svg::Handle::from_memory(svg_bytes(icon))
 }
 
 /// The glyph alone (white, no background), to recolour with [`glyph`].
@@ -104,11 +68,11 @@ pub fn glyph_handle() -> svg::Handle {
 
 /// The logo (default variant) as a square of `side` pixels.
 pub fn logo<'a>(side: f32) -> Element<'a, Message> {
-    logo_of(IconVariant::Signature, side)
+    logo_of(AppIcon::Signature, side)
 }
 
-pub fn logo_of<'a>(variant: IconVariant, side: f32) -> Element<'a, Message> {
-    svg(icon_handle(variant)).width(side).height(side).into()
+pub fn logo_of<'a>(icon: AppIcon, side: f32) -> Element<'a, Message> {
+    svg(icon_handle(icon)).width(side).height(side).into()
 }
 
 /// The glyph alone, painted in `color`, `height` pixels high.
@@ -121,7 +85,7 @@ pub fn glyph<'a>(color: Color, height: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// "deezrust", set in the brand's lowercase bold.
+/// "DeezRust", in the brand's bold.
 pub fn wordmark<'a>(pal: Pal, text_size: f32) -> Element<'a, Message> {
     text(WORDMARK)
         .size(text_size)
@@ -189,22 +153,19 @@ pub fn cover_placeholder<'a>(pal: Pal, side: f32, radius: f32) -> Element<'a, Me
         .into()
 }
 
-/// The window icon of a variant (`None` if the embedded PNG cannot be read, which a test rules
+/// The window icon of a flavour (`None` if the embedded PNG cannot be read, which a test rules
 /// out).
-pub fn window_icon(variant: IconVariant) -> Option<window::Icon> {
-    let rgba = image::load_from_memory_with_format(variant.png_bytes(), image::ImageFormat::Png)
+pub fn window_icon(icon: AppIcon) -> Option<window::Icon> {
+    let rgba = image::load_from_memory_with_format(png_bytes(icon), image::ImageFormat::Png)
         .ok()?
         .into_rgba8();
     let (width, height) = rgba.dimensions();
     window::icon::from_rgba(rgba.into_raw(), width, height).ok()
 }
 
-// Used by the "app icon" setting, which a later task adds.
-#[allow(dead_code)]
-/// Gives window `id` the icon of `variant`, live. For the main window, the mini player and
-/// whatever window a setting should recolour.
-pub fn set_window_icon<T>(id: window::Id, variant: IconVariant) -> Task<T> {
-    match window_icon(variant) {
+/// Gives window `id` the icon `icon`, live: its title bar, the taskbar and Alt-Tab.
+pub fn set_window_icon<T>(id: window::Id, icon: AppIcon) -> Task<T> {
+    match window_icon(icon) {
         Some(icon) => window::set_icon(id, icon),
         None => Task::none(),
     }
@@ -215,12 +176,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_variant_has_a_window_icon_and_a_tray_icon() {
-        for variant in IconVariant::ALL {
-            assert!(window_icon(variant).is_some(), "{variant:?}");
-            assert!(dz_desktop::tray::png_to_rgba(variant.tray_png()).is_some());
+    fn every_flavour_has_a_window_icon_and_a_tray_icon() {
+        for icon in AppIcon::ALL {
+            assert!(window_icon(icon).is_some(), "{icon:?}");
+            assert!(dz_desktop::tray::png_to_rgba(tray_png(icon)).is_some());
+            assert!(!svg_bytes(icon).is_empty());
         }
-        assert_eq!(icon_handles().len(), 4);
     }
 
     #[test]

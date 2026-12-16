@@ -1,102 +1,99 @@
-//! Design tokens: palettes, accent, spacing, radii and type scale.
+//! Design tokens: the palette of the chosen preset with its accent, spacing, radii and type
+//! scale. The presets themselves are data, in [`crate::ui::palette`].
+use crate::ui::palette::{self, Preset};
 use iced::font::Weight;
 use iced::theme::Palette;
 use iced::{Color, Font, Theme};
 
-/// The colours of one theme (dark or light) with its accent. `Copy`, so style closures can
-/// capture it by value.
+/// Every colour of the UI: a [`Preset`] with its accent. `Copy`, so style closures can capture it
+/// by value.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pal {
     pub dark: bool,
-    /// Window background: sidebar and player bar.
+    /// The window: sidebar, player bar, title bar.
     pub bg: Color,
     /// Main content panels.
     pub surface: Color,
     /// Cards, inputs, rails.
     pub card: Color,
-    /// Menus, popovers, toasts.
+    /// Dialogs, toasts, pick lists.
     pub elevated: Color,
+    /// Context menus.
+    pub menu: Color,
     pub hover: Color,
     pub pressed: Color,
     pub border: Color,
+    /// The edge of floating surfaces.
+    pub edge: Color,
+    /// The outline of content panels (transparent unless they would melt into the window).
+    pub panel_edge: Color,
     pub text: Color,
     pub muted: Color,
     pub faint: Color,
+    /// Fills, icons and marks: readable at 3:1 on every surface.
     pub accent: Color,
     pub accent_hover: Color,
+    /// The accent for text: readable at 4.5:1 on every surface.
+    pub accent_text: Color,
     /// Text on top of the accent.
     pub on_accent: Color,
     pub danger: Color,
     pub success: Color,
     pub warning: Color,
+    /// Shadows and scrims.
+    pub shade: Color,
+    /// Light laid over artwork.
+    pub glass: Color,
+    /// The knob of a switch.
+    pub knob: Color,
+    /// The preset these colours come from, and the accent as chosen: what [`Pal::stage`] needs.
+    preset: &'static Preset,
+    chosen: Color,
 }
 
 impl Pal {
-    pub fn new(dark: bool, accent: Color) -> Self {
-        let base = if dark {
-            Pal {
-                dark,
-                bg: rgb(0x0B, 0x0A, 0x0F),
-                surface: rgb(0x15, 0x13, 0x1A),
-                card: rgb(0x1E, 0x1B, 0x24),
-                elevated: rgb(0x27, 0x24, 0x2F),
-                hover: Color::from_rgba(1.0, 1.0, 1.0, 0.06),
-                pressed: Color::from_rgba(1.0, 1.0, 1.0, 0.11),
-                border: Color::from_rgba(1.0, 1.0, 1.0, 0.08),
-                text: rgb(0xF4, 0xF2, 0xF7),
-                muted: rgb(0xA9, 0xA4, 0xB5),
-                faint: rgb(0x6F, 0x6A, 0x7C),
-                accent,
-                accent_hover: accent,
-                on_accent: Color::WHITE,
-                danger: rgb(0xF0, 0x5A, 0x6A),
-                success: rgb(0x3D, 0xD6, 0x8C),
-                warning: rgb(0xF5, 0xB7, 0x4A),
-            }
-        } else {
-            Pal {
-                dark,
-                bg: rgb(0xEE, 0xEC, 0xF3),
-                surface: rgb(0xFF, 0xFF, 0xFF),
-                card: rgb(0xF5, 0xF3, 0xF9),
-                elevated: rgb(0xFF, 0xFF, 0xFF),
-                hover: Color::from_rgba(0.0, 0.0, 0.0, 0.05),
-                pressed: Color::from_rgba(0.0, 0.0, 0.0, 0.09),
-                border: Color::from_rgba(0.0, 0.0, 0.0, 0.09),
-                text: rgb(0x17, 0x15, 0x1D),
-                muted: rgb(0x5D, 0x59, 0x69),
-                faint: rgb(0x99, 0x95, 0xA5),
-                accent,
-                accent_hover: accent,
-                on_accent: Color::WHITE,
-                danger: rgb(0xD9, 0x30, 0x45),
-                success: rgb(0x16, 0x9C, 0x5B),
-                warning: rgb(0xC7, 0x84, 0x10),
-            }
-        };
+    pub fn new(preset: &'static Preset, accent: Color) -> Self {
+        let p = preset;
+        let grounds = [p.bg, p.surface, p.card];
+        let fill = legible(accent, &grounds, p.text, 3.0);
         Pal {
-            accent_hover: if dark {
-                mix(accent, Color::WHITE, 0.14)
+            dark: p.dark,
+            bg: p.bg,
+            surface: p.surface,
+            card: p.card,
+            elevated: p.elevated,
+            menu: p.menu,
+            hover: p.hover,
+            pressed: p.pressed,
+            border: p.border,
+            edge: p.edge,
+            panel_edge: p.panel_edge,
+            text: p.text,
+            muted: p.muted,
+            faint: p.faint,
+            accent: fill,
+            accent_hover: if p.dark {
+                mix(fill, Color::WHITE, 0.14)
             } else {
-                mix(accent, Color::BLACK, 0.10)
+                mix(fill, Color::BLACK, 0.10)
             },
-            on_accent: if luminance(accent) > 0.55 {
-                rgb(0x10, 0x0E, 0x14)
-            } else {
-                Color::WHITE
-            },
-            ..base
+            accent_text: legible(accent, &grounds, p.text, 4.5),
+            on_accent: on_color(fill),
+            danger: p.danger,
+            success: p.success,
+            warning: p.warning,
+            shade: p.shade,
+            glass: p.glass,
+            knob: p.knob,
+            preset,
+            chosen: accent,
         }
     }
 
     /// The iced theme for these colours (used by widgets we do not style ourselves).
     pub fn theme(&self) -> Theme {
         Theme::custom(
-            if self.dark {
-                "DeezRust Dark"
-            } else {
-                "DeezRust Light"
-            },
+            self.preset.name,
             Palette {
                 background: self.surface,
                 text: self.text,
@@ -108,42 +105,84 @@ impl Pal {
         )
     }
 
-    /// The same colours seen through `opacity` (0 to 1): a view fading in or out.
-    pub fn faded(self, opacity: f32) -> Self {
-        let f = |c: Color| Color {
-            a: c.a * opacity,
-            ..c
-        };
+    /// The colours of the full-screen player, always dark over its artwork: these ones, or
+    /// Sombre's when they are light.
+    pub fn stage(&self) -> Self {
+        if self.dark {
+            *self
+        } else {
+            Pal::new(&palette::DARK, self.chosen)
+        }
+    }
+
+    /// Every colour passed through `f`.
+    fn map(self, f: impl Fn(Color) -> Color) -> Self {
         Pal {
-            dark: self.dark,
             bg: f(self.bg),
             surface: f(self.surface),
             card: f(self.card),
             elevated: f(self.elevated),
+            menu: f(self.menu),
             hover: f(self.hover),
             pressed: f(self.pressed),
             border: f(self.border),
+            edge: f(self.edge),
+            panel_edge: f(self.panel_edge),
             text: f(self.text),
             muted: f(self.muted),
             faint: f(self.faint),
             accent: f(self.accent),
             accent_hover: f(self.accent_hover),
+            accent_text: f(self.accent_text),
             on_accent: f(self.on_accent),
             danger: f(self.danger),
             success: f(self.success),
             warning: f(self.warning),
+            shade: f(self.shade),
+            glass: f(self.glass),
+            knob: f(self.knob),
+            ..self
         }
+    }
+
+    /// The same colours seen through `opacity` (0 to 1): a view fading in or out.
+    pub fn faded(self, opacity: f32) -> Self {
+        self.map(|c| Color {
+            a: c.a * opacity,
+            ..c
+        })
     }
 
     /// A colour derived from artwork, toned for a header gradient on this theme.
     pub fn tint(&self, color: Color) -> Color {
         if self.dark {
-            mix(color, Color::BLACK, 0.35)
+            mix(color, self.shade, 0.35)
         } else {
-            mix(color, Color::WHITE, 0.45)
+            mix(color, self.surface, 0.45)
         }
     }
 }
+
+/// `color`, moved toward `toward` until it reads at `ratio` on each of `grounds`.
+fn legible(color: Color, grounds: &[Color], toward: Color, ratio: f32) -> Color {
+    let reads = |c: Color| grounds.iter().all(|g| contrast(c, *g) >= ratio);
+    (0..=20)
+        .map(|step| mix(color, toward, step as f32 / 20.0))
+        .find(|c| reads(*c))
+        .unwrap_or(toward)
+}
+
+/// The text colour for a fill of `color`: white, or near black on light colours.
+pub fn on_color(color: Color) -> Color {
+    if luminance(color) > 0.55 {
+        rgb(0x10, 0x0E, 0x14)
+    } else {
+        Color::WHITE
+    }
+}
+
+/// Text and marks over artwork and coloured tiles, which look the same in every theme.
+pub const ON_MEDIA: Color = Color::WHITE;
 
 /// Preset accents offered in the settings.
 pub const ACCENTS: &[&str] = &[
@@ -193,6 +232,20 @@ pub fn alpha(c: Color, a: f32) -> Color {
 
 pub fn luminance(c: Color) -> f32 {
     0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+/// WCAG contrast ratio of two opaque colours, from 1 (the same) to 21 (black on white).
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let linear = |c: f32| {
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let l = |c: Color| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+    let (x, y) = (l(a), l(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 /// Spacing scale, in logical pixels.
@@ -270,14 +323,92 @@ mod tests {
     }
 
     #[test]
+    fn contrast_is_the_wcag_ratio() {
+        let close = |a: f32, b: f32| (a - b).abs() < 0.05;
+        assert!(close(contrast(Color::BLACK, Color::WHITE), 21.0));
+        assert!(close(contrast(Color::WHITE, Color::BLACK), 21.0));
+        assert!(close(contrast(DEFAULT_ACCENT, DEFAULT_ACCENT), 1.0));
+        // #767676 is the lightest grey readable on white at 4.5:1.
+        assert!(close(contrast(rgb(0x76, 0x76, 0x76), Color::WHITE), 4.54));
+    }
+
+    #[test]
     fn text_on_accent_is_readable() {
+        let dark = |hex| Pal::new(&palette::DARK, parse_hex(hex).unwrap());
+        assert_eq!(dark("#A238FF").on_accent, Color::WHITE);
+        assert_ne!(dark("#EAB308").on_accent, Color::WHITE);
+    }
+
+    /// Text, secondary text and status colours read at 4.5:1 or more on every surface of every
+    /// preset; tertiary text at 3:1.
+    #[test]
+    fn every_preset_is_readable() {
+        for preset in palette::ALL {
+            let p = Pal::new(preset, DEFAULT_ACCENT);
+            let grounds = [p.bg, p.surface, p.card, p.elevated, p.menu];
+            for (ground, name) in grounds
+                .iter()
+                .zip(["bg", "surface", "card", "elevated", "menu"])
+            {
+                let at = |color: Color, ratio: f32, what: &str| {
+                    let c = contrast(color, *ground);
+                    assert!(c >= ratio, "{}: {what} on {name} is {c:.2}", preset.name);
+                };
+                at(p.text, 7.0, "text");
+                at(p.muted, 4.5, "muted");
+                at(p.faint, 3.0, "faint");
+                at(p.danger, 4.5, "danger");
+                at(p.success, 4.5, "success");
+                at(p.warning, 4.5, "warning");
+            }
+        }
+    }
+
+    /// Whatever accent is chosen, it reads on every preset: as a mark at 3:1, as text at 4.5:1.
+    #[test]
+    fn every_accent_reads_on_every_preset() {
+        let custom = ["#123456", "#FFFFFF", "#000000", "#777777"];
+        for preset in palette::ALL {
+            for hex in ACCENTS.iter().chain(&custom) {
+                let p = Pal::new(preset, parse_hex(hex).unwrap());
+                for ground in [p.bg, p.surface, p.card] {
+                    assert!(
+                        contrast(p.accent, ground) >= 3.0,
+                        "{hex} on {}",
+                        preset.name
+                    );
+                    assert!(
+                        contrast(p.accent_text, ground) >= 4.5,
+                        "{hex} on {}",
+                        preset.name
+                    );
+                }
+            }
+        }
+        // An accent that already reads is left as chosen.
         assert_eq!(
-            Pal::new(true, parse_hex("#A238FF").unwrap()).on_accent,
-            Color::WHITE
+            Pal::new(&palette::DARK, DEFAULT_ACCENT).accent,
+            DEFAULT_ACCENT
         );
-        assert_ne!(
-            Pal::new(true, parse_hex("#EAB308").unwrap()).on_accent,
-            Color::WHITE
-        );
+    }
+
+    #[test]
+    fn presets_are_distinct_designs() {
+        for (i, a) in palette::ALL.iter().enumerate() {
+            for b in &palette::ALL[i + 1..] {
+                assert_ne!((a.bg, a.surface, a.card), (b.bg, b.surface, b.card));
+                assert_ne!(a.name, b.name);
+            }
+        }
+        assert_eq!(palette::OLED.bg, Color::BLACK);
+        assert_eq!(palette::OLED.surface, Color::BLACK);
+    }
+
+    #[test]
+    fn the_full_screen_player_stays_dark() {
+        let light = Pal::new(&palette::LIGHT, DEFAULT_ACCENT);
+        assert!(light.stage().dark);
+        let midnight = Pal::new(&palette::MIDNIGHT, DEFAULT_ACCENT);
+        assert_eq!(midnight.stage(), midnight);
     }
 }

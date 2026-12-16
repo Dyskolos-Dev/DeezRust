@@ -68,9 +68,11 @@ fn item<'a>(cx: &Ctx<'a>, d: &'a DownloadItem, held: bool) -> Element<'a> {
         DownloadState::Downloading if held => {
             (so_far(cx.t("downloads.queued")), pal.muted, Icon::Clock3)
         }
-        DownloadState::Downloading => {
-            (format!("{tracks} • {progress}"), pal.accent, Icon::Download)
-        }
+        DownloadState::Downloading => (
+            format!("{tracks} • {progress}"),
+            pal.accent_text,
+            Icon::Download,
+        ),
         DownloadState::Paused => (
             so_far(cx.t("downloads.paused")),
             pal.muted,

@@ -21,8 +21,9 @@ use crate::instance::Instance;
 use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
-use crate::ui::brand::{self, IconVariant};
+use crate::ui::brand::{self, AppIcon};
 use crate::ui::dialog::{Dialog, PlaylistMsg};
+use crate::ui::palette::{self, Preset};
 use crate::ui::theme::{self, Pal};
 use crate::ui::{mini, shell};
 use dz_core::{
@@ -404,6 +405,17 @@ pub enum Message {
     ConfirmClearOffline(bool),
     ClearOffline,
     OfflineCleared(BackendResult<()>),
+    /// Asks before putting the look back as it was at first.
+    AskResetLook,
+    ResetLook,
+    /// Writes the settings to a file the user picks.
+    ExportSettings,
+    /// Written (true), or the user gave up (false).
+    SettingsExported(Result<bool, String>),
+    /// Reads settings from a file the user picks.
+    ImportSettings,
+    /// What the file holds; `None` when the user gave up.
+    SettingsFileRead(Option<Result<String, String>>),
 }
 
 pub struct App {
@@ -474,6 +486,10 @@ pub struct App {
     pub settings_section: SettingsSection,
     /// The "clear the offline library" button was pressed once and waits for a confirmation.
     pub confirm_clear: bool,
+    /// Windows can put a material behind the title bar; `None` until the main window is up.
+    pub materials: Option<bool>,
+    /// Started minimized or in the tray: nothing starts playing by itself.
+    pub quiet_start: bool,
     /// Animation clock for skeletons and the now-playing indicator, in seconds.
     pub phase: f32,
     pub last_tick: Option<Instant>,
@@ -572,6 +588,8 @@ impl App {
             next_toast: 0,
             settings_section: SettingsSection::Appearance,
             confirm_clear: false,
+            materials: None,
+            quiet_start: false,
             phase: 0.0,
             last_tick: None,
         }
@@ -587,9 +605,10 @@ impl App {
         let desktop = app.start_desktop(instance);
         app.main_hidden = minimized && app.closes_to_tray();
         app.minimized = minimized && !app.main_hidden;
+        app.quiet_start = minimized;
         let (main, open) = window::open(window::Settings {
             visible: !app.main_hidden,
-            ..main_window_settings()
+            ..app.with_icon(main_window_settings())
         });
         app.main_window = Some(main);
         let restore = Task::perform(app.backend.restore_session(), Message::SessionRestored);
@@ -626,12 +645,9 @@ impl App {
         }
     }
 
-    pub fn dark(&self) -> bool {
-        match self.settings.appearance.theme {
-            dz_core::settings::ThemeMode::Dark => true,
-            dz_core::settings::ThemeMode::Light => false,
-            dz_core::settings::ThemeMode::System => self.system_dark,
-        }
+    /// The colours of the chosen theme, the system's when it follows Windows.
+    pub fn preset(&self) -> &'static Preset {
+        palette::preset(self.settings.appearance.theme, self.system_dark)
     }
 
     /// The accent: the current cover's colour when the dynamic accent is on and known, the
@@ -651,7 +667,15 @@ impl App {
     }
 
     pub fn pal(&self) -> Pal {
-        Pal::new(self.dark(), self.accent())
+        Pal::new(self.preset(), self.accent())
+    }
+
+    /// `settings` with the app icon the user chose.
+    pub fn with_icon(&self, settings: window::Settings) -> window::Settings {
+        window::Settings {
+            icon: brand::window_icon(self.settings.appearance.app_icon),
+            ..settings
+        }
     }
 
     pub fn ctx(&self) -> Ctx<'_> {
@@ -787,7 +811,7 @@ pub fn main_window_settings() -> window::Settings {
         min_size: Some(Size::new(960.0, 620.0)),
         // [`Message::CloseRequested`] decides.
         exit_on_close_request: false,
-        icon: brand::window_icon(IconVariant::Signature),
+        icon: brand::window_icon(AppIcon::Signature),
         ..window::Settings::default()
     }
 }
@@ -798,7 +822,7 @@ pub fn mini_window_settings() -> window::Settings {
         resizable: false,
         decorations: false,
         level: window::Level::AlwaysOnTop,
-        icon: brand::window_icon(IconVariant::Signature),
+        icon: brand::window_icon(AppIcon::Signature),
         position: window::Position::SpecificWith(|window, monitor| {
             iced::Point::new(
                 monitor.width - window.width - 24.0,

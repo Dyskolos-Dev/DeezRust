@@ -2,27 +2,45 @@
 use crate::app::{Ctx, Element, Message};
 use crate::ui::style;
 use crate::ui::theme::{size, space, SEMIBOLD};
-use iced::widget::{button, column, container, row, slider, text, toggler};
+use iced::widget::{button, column, container, row, slider, text, toggler, Column};
 use iced::{Alignment, Length};
+
+/// A setting's label, with its description under it.
+fn label<'a>(cx: &Ctx<'a>, label: &'a str, description: Option<&'a str>) -> Column<'a, Message> {
+    column![text(label).size(size::BODY + 0.5).font(SEMIBOLD)]
+        .push(description.map(|d| text(d).size(size::SMALL + 0.5).color(cx.pal.muted)))
+        .spacing(space::XXS)
+}
 
 /// A label (and optional description) on the left, a control on the right.
 pub fn setting_row<'a>(
     cx: &Ctx<'a>,
-    label: &'a str,
+    title: &'a str,
     description: Option<&'a str>,
     control: impl Into<Element<'a>>,
 ) -> Element<'a> {
     row![
-        column![text(label).size(size::BODY + 0.5).font(SEMIBOLD)]
-            .push(description.map(|d| text(d).size(size::SMALL + 0.5).color(cx.pal.muted)))
-            .spacing(space::XXS)
-            .width(Length::Fill),
-        control.into(),
+        label(cx, title, description).width(Length::Fill),
+        control.into()
     ]
     .spacing(space::XL)
     .align_y(Alignment::Center)
     .padding([space::M, 0.0])
     .into()
+}
+
+/// A label (and optional description) above a control too wide for the side: a grid of
+/// choices.
+pub fn setting_block<'a>(
+    cx: &Ctx<'a>,
+    title: &'a str,
+    description: Option<&'a str>,
+    control: impl Into<Element<'a>>,
+) -> Element<'a> {
+    column![label(cx, title, description), control.into()]
+        .spacing(space::M)
+        .padding([space::M, 0.0])
+        .into()
 }
 
 /// An on/off switch; disabled when `on_toggle` is None.
@@ -56,11 +74,21 @@ pub fn segmented<'a, T: Copy + PartialEq + 'a>(
     selected: T,
     on_select: impl Fn(T) -> Message + 'a,
 ) -> Element<'a> {
+    segmented_maybe(cx, options, selected, Some(on_select))
+}
+
+/// [`segmented`], greyed out when `on_select` is None.
+pub fn segmented_maybe<'a, T: Copy + PartialEq + 'a>(
+    cx: &Ctx<'a>,
+    options: Vec<(T, String)>,
+    selected: T,
+    on_select: Option<impl Fn(T) -> Message + 'a>,
+) -> Element<'a> {
     let segments = options.into_iter().map(|(value, label)| {
         button(text(label).size(size::SMALL + 0.5).font(SEMIBOLD))
             .padding([space::XS + 2.0, space::M])
             .style(style::segment(cx.pal, value == selected))
-            .on_press(on_select(value))
+            .on_press_maybe(on_select.as_ref().map(|f| f(value)))
             .into()
     });
     container(row(segments).spacing(space::XXS))

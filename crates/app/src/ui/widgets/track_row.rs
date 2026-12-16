@@ -198,7 +198,7 @@ pub fn track_row<'a>(
         .size(size::BODY)
         .font(SEMIBOLD)
         .color(match (is_current, available) {
-            (true, _) => pal.accent,
+            (true, _) => pal.accent_text,
             (false, true) => pal.text,
             (false, false) => pal.faint,
         })

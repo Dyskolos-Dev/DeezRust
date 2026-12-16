@@ -1,5 +1,7 @@
 //! What surrounds the pages: windows and tray, the desktop, coming back online, updates.
 use super::*;
+use dz_core::settings::WindowBackdrop;
+use dz_desktop::titlebar::{Material, Rgb, TitleBar};
 
 /// How much a volume shortcut changes the volume.
 const VOLUME_STEP: f32 = 0.05;
@@ -114,6 +116,33 @@ impl App {
     fn change_volume(&mut self, by: f32) -> Task<Message> {
         self.playback.muted_from = None;
         self.set_volume(self.playback.volume + by)
+    }
+
+    /// Gives the main window's title bar the colours of the theme, or the chosen material when
+    /// Windows has it (and learns whether it has).
+    pub(super) fn style_title_bar(&mut self) {
+        let Some(desktop) = &self.desktop else {
+            return;
+        };
+        let pal = self.pal();
+        let rgb = |c: Color| {
+            let [r, g, b, _] = c.into_rgba8();
+            Rgb(r, g, b)
+        };
+        let material = match self.settings.appearance.backdrop {
+            WindowBackdrop::None => Material::None,
+            WindowBackdrop::Mica => Material::Mica,
+            WindowBackdrop::Acrylic => Material::Acrylic,
+        };
+        let bar = TitleBar {
+            dark: pal.dark,
+            material,
+            caption: rgb(pal.bg),
+            text: rgb(pal.text),
+        };
+        if let Some(applied) = desktop.style_title_bar(bar) {
+            self.materials = Some(applied.material);
+        }
     }
 
     /// Tells the tray, Discord and Windows what plays.

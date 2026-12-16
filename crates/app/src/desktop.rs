@@ -1,5 +1,5 @@
 //! DeezRust outside its windows: Discord, the media keys and overlay of Windows, the tray icon,
-//! global shortcuts, notifications and starting with Windows (dz-desktop).
+//! global shortcuts, notifications, starting with Windows and the title bar (dz-desktop).
 //!
 //! [`Desktop`] lives on the UI thread, as the tray, the shortcuts and the media controls must.
 //! [`crate::app`] tells it what plays and what the settings are; what the user does there comes
@@ -7,12 +7,14 @@
 //! logged.
 use crate::app::Playback;
 use crate::i18n::I18n;
-use dz_core::settings::System;
+use crate::ui::brand;
+use dz_core::settings::{AppIcon, System};
 use dz_core::{Id, Settings};
 use dz_desktop::discord::DiscordPresence;
 use dz_desktop::hotkeys::{Bindings, Hotkeys, RegisterFailure};
 use dz_desktop::media::{MediaConfig, MediaControls};
 use dz_desktop::notify::Notifier;
+use dz_desktop::titlebar::{self, Applied, TitleBar};
 use dz_desktop::tray::{Tray, TrayLabels};
 use dz_desktop::{autostart, event_channel, DesktopEvent, EventSender, NowPlaying};
 use iced::futures::channel::mpsc::{unbounded, UnboundedReceiver};
@@ -28,6 +30,8 @@ pub struct Desktop {
     discord: DiscordPresence,
     notifier: Notifier,
     tray: Option<Tray>,
+    /// The flavour of the logo the tray shows.
+    tray_icon: AppIcon,
     hotkeys: Option<Hotkeys>,
     media: Option<MediaControls>,
     /// The main window, which the media controls belong to.
@@ -141,16 +145,19 @@ impl Desktop {
             // The executable may have moved since. A development build is not the one to start.
             problems.extend(start_with_windows(i18n, true));
         }
-        let desktop = Self {
+        let mut desktop = Self {
             discord: DiscordPresence::spawn(&settings.discord),
             notifier: Notifier::spawn(system.notifications_on_track_change, None),
             tray,
+            // What a new tray shows.
+            tray_icon: AppIcon::Signature,
             hotkeys,
             media: None,
             hwnd: None,
             shown: None,
             events,
         };
+        desktop.set_tray_icon(settings.appearance.app_icon);
         (desktop, stream, problems)
     }
 
@@ -187,6 +194,25 @@ impl Desktop {
         }
     }
 
+    /// The tray shows the logo in flavour `icon`.
+    fn set_tray_icon(&mut self, icon: AppIcon) {
+        let Some(tray) = &mut self.tray else {
+            return;
+        };
+        if icon == self.tray_icon {
+            return;
+        }
+        match tray.set_icon_png(brand::tray_png(icon)) {
+            Ok(()) => self.tray_icon = icon,
+            Err(e) => tracing::warn!("tray icon unchanged: {e}"),
+        }
+    }
+
+    /// Styles the main window's title bar; `None` until the window is up.
+    pub fn style_title_bar(&self, bar: TitleBar) -> Option<Applied> {
+        self.hwnd.map(|hwnd| titlebar::apply(hwnd, bar))
+    }
+
     /// Applies what changed in the settings. Returns what to tell the user.
     pub fn apply(&mut self, before: &Settings, now: &Settings, i18n: I18n) -> Vec<String> {
         let mut problems = Vec::new();
@@ -198,6 +224,7 @@ impl Desktop {
                 tray.set_labels(labels(i18n));
             }
         }
+        self.set_tray_icon(now.appearance.app_icon);
         let (old, new) = (&before.system, &now.system);
         if old.notifications_on_track_change != new.notifications_on_track_change {
             self.notifier.set_enabled(new.notifications_on_track_change);

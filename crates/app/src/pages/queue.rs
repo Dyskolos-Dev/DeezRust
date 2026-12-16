@@ -24,7 +24,7 @@ fn entry<'a>(cx: &Ctx<'a>, track: &'a Track, index: usize, current: bool) -> Ele
             text(ellipsize(&track.title, 30))
                 .size(size::BODY)
                 .font(SEMIBOLD)
-                .color(if current { pal.accent } else { pal.text })
+                .color(if current { pal.accent_text } else { pal.text })
                 .wrapping(text::Wrapping::None),
             text(ellipsize(&track.artist_names(), 34))
                 .size(size::SMALL)

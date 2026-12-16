@@ -11,5 +11,5 @@ Source: "DeezRust app logo design" (v3.0), extracted as SVG.
 | `glyph-mono.svg` | The glyph alone, white, no background (recolour freely) |
 
 Colours: Rouille `#FF4F1F`, Encre `#0E0E10`, Papier `#FFFFFF`.
-Wordmark: "deezrust", lowercase, Inter Bold (700), letter-spacing -0.05em. Tagline: « Le son, en version Rust. »
+Wordmark: "DeezRust", capital D and R, Inter Bold (700), letter-spacing -0.05em. Tagline: « Le son, en version Rust. »
 Glyph: 7-unit strokes with round caps (viewBox 0 0 100 100).

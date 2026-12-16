@@ -63,23 +63,13 @@ fn browse<'a>(cx: &Ctx<'a>) -> Element<'a> {
         .map(|(name, rgb)| {
             let color = Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8);
             button(
-                container(text(*name).size(size::H3).font(BLACK).color(Color::WHITE))
+                container(text(*name).size(size::H3).font(BLACK))
                     .width(200)
                     .height(110)
                     .padding(space::L),
             )
             .padding(0)
-            .style(move |_, status| iced::widget::button::Style {
-                background: Some(iced::Background::Color(match status {
-                    iced::widget::button::Status::Hovered => {
-                        crate::ui::theme::mix(color, Color::WHITE, 0.1)
-                    }
-                    _ => color,
-                })),
-                text_color: Color::WHITE,
-                border: iced::border::rounded(radius::L),
-                ..iced::widget::button::Style::default()
-            })
+            .style(style::media_tile(color))
             .on_press(Message::SearchInput((*name).to_owned()))
             .into()
         })
