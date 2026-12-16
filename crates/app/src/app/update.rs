@@ -2,6 +2,7 @@
 use super::*;
 use crate::backend::{episode_track, PlayerEvent};
 use crate::pages::settings;
+use dz_core::settings::{Appearance, ImportError, StartPage};
 use dz_core::Item;
 use iced::keyboard::key::Named;
 use iced::keyboard::Key;
@@ -11,6 +12,8 @@ use std::borrow::Cow;
 const TOAST_LIFETIME: Duration = Duration::from_secs(4);
 const SAVE_DELAY: Duration = Duration::from_millis(600);
 const SEARCH_DEBOUNCE: Duration = Duration::from_millis(260);
+/// Settings files are a few kilobytes: anything this large is something else.
+const MAX_SETTINGS_FILE: u64 = 1 << 20;
 
 fn loaded(l: Loaded) -> Message {
     Message::Loaded(Box::new(l))
@@ -37,11 +40,13 @@ impl App {
                     desktop.attach(hwnd, &self.settings.system);
                 }
                 self.update_desktop();
+                self.style_title_bar();
                 Task::none()
             }
             Message::Desktop(event) => self.on_desktop(event),
             Message::SystemTheme(mode) => {
                 self.system_dark = !matches!(mode, Mode::Light);
+                self.style_title_bar();
                 Task::none()
             }
             Message::Key(event) => self.on_key(event),
@@ -499,6 +504,61 @@ impl App {
                 }
                 Task::none()
             }
+            Message::AskResetLook => {
+                self.dialog = Some(Dialog::ResetLook);
+                Task::none()
+            }
+            Message::ResetLook => {
+                self.dialog = None;
+                let before = self.settings.clone();
+                self.settings.appearance = Appearance::default();
+                let task = self.settings_changed(before);
+                self.toast(ToastKind::Success, self.i18n.t("toast.look_reset"));
+                task
+            }
+            Message::ExportSettings => {
+                let name = format!("{}.json", self.i18n.t("settings.backup.file_name"));
+                Task::perform(
+                    save_settings_file(self.settings.export(), name),
+                    Message::SettingsExported,
+                )
+            }
+            Message::SettingsExported(result) => {
+                match result {
+                    Ok(true) => self.toast(ToastKind::Success, self.i18n.t("toast.exported")),
+                    Ok(false) => {}
+                    Err(e) => {
+                        let text = self.i18n.tf("toast.export_failed", &[("error", &e)]);
+                        self.toast(ToastKind::Error, text);
+                    }
+                }
+                Task::none()
+            }
+            Message::ImportSettings => {
+                Task::perform(read_settings_file(self.i18n), Message::SettingsFileRead)
+            }
+            Message::SettingsFileRead(None) => Task::none(),
+            Message::SettingsFileRead(Some(read)) => self.import_settings(read),
+        }
+    }
+
+    /// Takes the settings of an exported file, or says why they cannot be.
+    fn import_settings(&mut self, read: Result<String, String>) -> Task<Message> {
+        let imported = read.and_then(|json| {
+            Settings::import(&json, &self.settings).map_err(|e| import_problem(self.i18n, e))
+        });
+        match imported {
+            Ok(imported) => {
+                let before = std::mem::replace(&mut self.settings, imported);
+                let task = self.settings_changed(before);
+                self.toast(ToastKind::Success, self.i18n.t("toast.imported"));
+                task
+            }
+            Err(problem) => {
+                let text = self.i18n.tf("toast.import_failed", &[("error", &problem)]);
+                self.toast(ToastKind::Error, text);
+                Task::none()
+            }
         }
     }
 
@@ -799,7 +859,7 @@ impl App {
                 Task::batch([window::close(mini), self.show_main()])
             }
             None => {
-                let (mini, open) = window::open(mini_window_settings());
+                let (mini, open) = window::open(self.with_icon(mini_window_settings()));
                 self.mini_window = Some(mini);
                 let minimize = match self.main_window {
                     Some(main) => window::minimize(main, true),
@@ -888,6 +948,11 @@ impl App {
     fn on_settings(&mut self, msg: SettingsMsg) -> Task<Message> {
         let before = self.settings.clone();
         settings::apply(&mut self.settings, msg);
+        self.settings_changed(before)
+    }
+
+    /// Makes what changed since `before` take effect at once, and saves it shortly after.
+    fn settings_changed(&mut self, before: Settings) -> Task<Message> {
         self.mark_dirty();
         self.accent_input
             .clone_from(&self.settings.appearance.accent);
@@ -912,6 +977,18 @@ impl App {
             tasks.push(Task::perform(self.backend.explore(), |r| {
                 loaded(Loaded::Explore(r))
             }));
+        }
+        let (old, new) = (&before.appearance, &self.settings.appearance);
+        let (frame, icon) = (
+            old.theme != new.theme || old.backdrop != new.backdrop,
+            (old.app_icon != new.app_icon).then_some(new.app_icon),
+        );
+        if frame {
+            self.style_title_bar();
+        }
+        if let Some(icon) = icon {
+            let windows = [self.main_window, self.mini_window].into_iter().flatten();
+            tasks.extend(windows.map(|id| brand::set_window_icon(id, icon)));
         }
         if let Some(desktop) = &mut self.desktop {
             let problems = desktop.apply(&before, &self.settings, self.i18n);
@@ -1018,8 +1095,38 @@ impl App {
 
     pub(super) fn logged_in(&mut self, user: User) -> Task<Message> {
         self.session = Session::LoggedIn(user);
+        self.history = History::starting_at(self.start_route());
         let account = self.load_account();
-        Task::batch([account, self.enter_page()])
+        let flow = self.start_flow();
+        Task::batch([account, self.enter_page(), flow])
+    }
+
+    /// Where DeezRust opens once signed in.
+    fn start_route(&self) -> Route {
+        match self.settings.appearance.start_page {
+            StartPage::Home | StartPage::Flow => Route::Home,
+            StartPage::Library => Route::Favourites,
+            StartPage::Search => Route::Search,
+            StartPage::Downloaded => Route::Downloaded,
+            StartPage::Last => self
+                .settings
+                .last_page
+                .as_deref()
+                .and_then(Route::from_path)
+                .unwrap_or(Route::Home),
+        }
+    }
+
+    /// Plays Flow when it is the start page; not when DeezRust starts out of sight, nor over
+    /// what already plays.
+    fn start_flow(&mut self) -> Task<Message> {
+        let wanted = self.settings.appearance.start_page == StartPage::Flow;
+        // A queue left paused last time gives way; music that plays does not.
+        if !wanted || self.quiet_start || self.playback.playing {
+            return Task::none();
+        }
+        let flow = Collection::Mix(dz_deezer::mix::flow_mix().id);
+        self.update(Message::PlayCollection(flow, false))
     }
 
     /// What every page needs to know of the library.
@@ -1037,6 +1144,7 @@ impl App {
     /// Loads what the current page needs and scrolls it to the top.
     pub(super) fn enter_page(&mut self) -> Task<Message> {
         self.scroll = 0.0;
+        self.remember_page();
         let b = self.backend.clone();
         let load = match self.history.current().clone() {
             Route::Home if !matches!(self.home, Loadable::Loaded(_)) => {
@@ -1091,6 +1199,18 @@ impl App {
             load,
             operation::snap_to(MAIN_SCROLL, operation::RelativeOffset::START),
         ])
+    }
+
+    /// Keeps the current page for [`StartPage::Last`]; saved only when it is the start page.
+    fn remember_page(&mut self) {
+        let path = self.history.current().path();
+        if self.settings.last_page.as_deref() == Some(path.as_str()) {
+            return;
+        }
+        self.settings.last_page = Some(path);
+        if self.settings.appearance.start_page == StartPage::Last {
+            self.mark_dirty();
+        }
     }
 
     fn on_loaded(&mut self, l: Loaded) -> Task<Message> {
@@ -1302,6 +1422,51 @@ impl App {
 }
 
 /// A random number below `n`, which is not 0.
+/// Asks where to save the settings `json` (as `name` at first), and saves them there: true when
+/// written, false when the user gave up.
+async fn save_settings_file(json: String, name: String) -> Result<bool, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_file_name(name)
+        .add_filter("JSON", &["json"])
+        .save_file()
+        .await;
+    let Some(file) = picked else {
+        return Ok(false);
+    };
+    file.write(json.as_bytes())
+        .await
+        .map(|()| true)
+        .map_err(|e| e.to_string())
+}
+
+/// Asks for a settings file and reads it; `None` when the user gave up.
+async fn read_settings_file(i18n: I18n) -> Option<Result<String, String>> {
+    let file = rfd::AsyncFileDialog::new()
+        .add_filter("JSON", &["json"])
+        .pick_file()
+        .await?;
+    let read = std::fs::metadata(file.path())
+        .and_then(|meta| {
+            if meta.len() > MAX_SETTINGS_FILE {
+                Ok(None)
+            } else {
+                std::fs::read_to_string(file.path()).map(Some)
+            }
+        })
+        .map_err(|e| e.to_string());
+    Some(read.and_then(|text| text.ok_or_else(|| i18n.t("import.not_settings").to_owned())))
+}
+
+/// What to tell the user about a settings file that cannot be imported.
+fn import_problem(i18n: I18n, error: ImportError) -> String {
+    match error {
+        ImportError::NotJson(detail) => i18n.tf("import.not_json", &[("detail", &detail)]),
+        ImportError::NotSettings => i18n.t("import.not_settings").to_owned(),
+        ImportError::TooNew => i18n.t("import.too_new").to_owned(),
+        ImportError::Invalid(detail) => i18n.tf("import.invalid", &[("detail", &detail)]),
+    }
+}
+
 fn random_below(n: usize) -> usize {
     use std::hash::{BuildHasher, Hasher, RandomState};
     let random = RandomState::new().build_hasher().finish();

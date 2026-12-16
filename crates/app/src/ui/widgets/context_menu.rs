@@ -467,34 +467,19 @@ pub fn panel<'a>(
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::style::menu_surface;
-    use crate::ui::theme::{luminance, Pal, DEFAULT_ACCENT};
-    use iced::Color;
-
-    /// WCAG contrast ratio of two opaque colours.
-    fn contrast(a: Color, b: Color) -> f32 {
-        let linear = |c: f32| {
-            if c <= 0.039_28 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let l = |c: Color| 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
-        let (x, y) = (l(a), l(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    }
+    use crate::ui::palette;
+    use crate::ui::theme::{contrast, luminance, Pal, DEFAULT_ACCENT};
 
     #[test]
-    fn menus_are_readable_and_stand_out_in_both_themes() {
-        for dark in [true, false] {
-            let p = Pal::new(dark, DEFAULT_ACCENT);
-            let surface = menu_surface(p);
-            assert!(contrast(p.text, surface) >= 7.0, "dark: {dark}");
-            assert!(contrast(p.danger, surface) >= 3.0, "dark: {dark}");
-            if dark {
-                assert!(luminance(surface) > luminance(p.bg) + 0.1);
-                assert!(luminance(surface) > luminance(p.surface) + 0.08);
+    fn menus_are_readable_and_stand_out_in_every_preset() {
+        for preset in palette::ALL {
+            let p = Pal::new(preset, DEFAULT_ACCENT);
+            let name = preset.name;
+            assert!(contrast(p.text, p.menu) >= 7.0, "{name}");
+            assert!(contrast(p.danger, p.menu) >= 4.5, "{name}");
+            if p.dark {
+                assert!(luminance(p.menu) > luminance(p.bg) + 0.1, "{name}");
+                assert!(luminance(p.menu) > luminance(p.surface) + 0.08, "{name}");
             }
         }
     }

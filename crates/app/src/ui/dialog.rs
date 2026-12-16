@@ -1,5 +1,5 @@
 //! Dialogs over the main window: pick a playlist, name one, confirm its removal, read what an
-//! update brings.
+//! update brings, confirm putting the look back as it was.
 use crate::app::{App, Ctx, Element, Message, TrackSource};
 use crate::backend::BackendResult;
 use crate::ui::style;
@@ -13,7 +13,7 @@ use iced::widget::{
     button, column, container, mouse_area, opaque, row, scrollable, space as gap, text, text_input,
     Column,
 };
-use iced::{Alignment, Color, Length};
+use iced::{Alignment, Length};
 
 pub const NAME_INPUT: &str = "playlist-name";
 const WIDTH: f32 = 420.0;
@@ -36,6 +36,8 @@ pub enum Dialog {
     },
     /// The release notes of the update on offer.
     UpdateNotes,
+    /// Put every setting of the look back as it was at first?
+    ResetLook,
 }
 
 /// What happens to the user's playlists.
@@ -85,6 +87,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
             (heading, name(cx, title, id.is_some(), *busy))
         }
         Dialog::Delete { title, busy, .. } => (cx.t("playlist.delete"), delete(cx, title, *busy)),
+        Dialog::ResetLook => (cx.t("settings.reset_look"), reset_look(cx)),
     };
     let head = row![
         text(title).size(size::H3).font(BOLD).width(Length::Fill),
@@ -95,15 +98,11 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
         .width(WIDTH)
         .padding(space::XL)
         .style(style::elevated(pal));
-    let dim = Color {
-        a: 0.55,
-        ..Color::BLACK
-    };
     opaque(
         mouse_area(
             container(opaque(card))
                 .center(Length::Fill)
-                .style(style::filled(dim, 0.0)),
+                .style(style::scrim(pal)),
         )
         .on_press(Message::CloseDialog),
     )
@@ -197,13 +196,9 @@ fn add_to_playlist<'a>(app: &'a App, cx: &Ctx<'a>, tracks: &[Track]) -> Element<
     .into()
 }
 
-fn buttons<'a>(cx: &Ctx<'a>, main: Element<'a>) -> Element<'a> {
-    let cancel = secondary(
-        cx.pal,
-        None,
-        cx.t("action.cancel"),
-        Some(send(PlaylistMsg::Close)),
-    );
+/// Cancel (with `cancel`), then the dialog's `main` button, on the right.
+fn buttons<'a>(cx: &Ctx<'a>, cancel: Message, main: Element<'a>) -> Element<'a> {
+    let cancel = secondary(cx.pal, None, cx.t("action.cancel"), Some(cancel));
     row![gap().width(Length::Fill), cancel, main]
         .spacing(space::S)
         .into()
@@ -225,7 +220,11 @@ fn name<'a>(cx: &Ctx<'a>, title: &'a str, rename: bool, busy: bool) -> Element<'
     };
     column![
         field,
-        buttons(cx, primary(cx.pal, None, label, submit).into())
+        buttons(
+            cx,
+            send(PlaylistMsg::Close),
+            primary(cx.pal, None, label, submit).into()
+        )
     ]
     .spacing(space::L)
     .into()
@@ -241,7 +240,24 @@ fn delete<'a>(cx: &Ctx<'a>, title: &str, busy: bool) -> Element<'a> {
     );
     column![
         text(question).size(size::BODY).color(cx.pal.muted),
-        buttons(cx, confirm.into())
+        buttons(cx, send(PlaylistMsg::Close), confirm.into())
+    ]
+    .spacing(space::L)
+    .into()
+}
+
+fn reset_look<'a>(cx: &Ctx<'a>) -> Element<'a> {
+    let confirm = danger(
+        cx.pal,
+        Some(Icon::RotateCcw),
+        cx.t("settings.reset_look.confirm"),
+        Some(Message::ResetLook),
+    );
+    column![
+        text(cx.t("settings.reset_look.question"))
+            .size(size::BODY)
+            .color(cx.pal.muted),
+        buttons(cx, Message::CloseDialog, confirm.into())
     ]
     .spacing(space::L)
     .into()

@@ -14,6 +14,10 @@ pub struct Settings {
     pub updates: Updates,
     pub system: System,
     pub language: Language,
+    /// The page shown when DeezRust last closed, as a route path, for [`StartPage::Last`]. State
+    /// rather than a setting: exports leave it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_page: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -24,18 +28,105 @@ pub enum Language {
     English,
 }
 
+/// The colours of the whole UI. The accent comes on top of any of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum ThemeMode {
+pub enum ThemePreset {
+    /// "Sombre", the original look.
     #[default]
     Dark,
+    /// Pure black backgrounds, for OLED screens.
+    Oled,
     Light,
+    /// A warm dark, tinted with the logo's colour.
+    Rouille,
+    /// Deep navy.
+    Midnight,
+    /// Light or dark as Windows is, following it when it switches.
     System,
+}
+
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 6] = [
+        ThemePreset::Dark,
+        ThemePreset::Oled,
+        ThemePreset::Light,
+        ThemePreset::Rouille,
+        ThemePreset::Midnight,
+        ThemePreset::System,
+    ];
+}
+
+/// The material of the main window's title bar (Windows 11 22H2 and later).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WindowBackdrop {
+    /// The title bar takes the colours of the theme.
+    #[default]
+    None,
+    Mica,
+    Acrylic,
+}
+
+impl WindowBackdrop {
+    pub const ALL: [WindowBackdrop; 3] = [
+        WindowBackdrop::None,
+        WindowBackdrop::Mica,
+        WindowBackdrop::Acrylic,
+    ];
+}
+
+/// The flavour of the logo shown by the windows and the tray (the .exe keeps Signature).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AppIcon {
+    /// White glyph on the Rouille squircle.
+    #[default]
+    Signature,
+    /// Rouille glyph on an Encre squircle.
+    Dark,
+    /// Encre glyph on a white squircle.
+    Light,
+    /// Monochrome, for tinted surfaces.
+    Tinted,
+}
+
+impl AppIcon {
+    pub const ALL: [AppIcon; 4] = [
+        AppIcon::Signature,
+        AppIcon::Dark,
+        AppIcon::Light,
+        AppIcon::Tinted,
+    ];
+}
+
+/// Where DeezRust opens. Without network it opens on the downloaded music whatever this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum StartPage {
+    #[default]
+    Home,
+    /// The home page, with Flow playing.
+    Flow,
+    /// The favourite tracks, first page of the library.
+    Library,
+    Search,
+    Downloaded,
+    /// Where DeezRust was when it closed ([`Settings::last_page`]).
+    Last,
+}
+
+impl StartPage {
+    pub const ALL: [StartPage; 6] = [
+        StartPage::Home,
+        StartPage::Flow,
+        StartPage::Library,
+        StartPage::Search,
+        StartPage::Downloaded,
+        StartPage::Last,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
-    pub theme: ThemeMode,
+    pub theme: ThemePreset,
     /// Accent colour as #RRGGBB.
     pub accent: String,
     /// Tint the UI with the current cover's dominant colour.
@@ -44,17 +135,28 @@ pub struct Appearance {
     pub scale: f32,
     pub compact_lists: bool,
     pub animations: bool,
+    pub backdrop: WindowBackdrop,
+    pub app_icon: AppIcon,
+    pub start_page: StartPage,
+}
+
+impl Appearance {
+    /// The range of [`Appearance::scale`].
+    pub const SCALES: std::ops::RangeInclusive<f32> = 0.75..=2.0;
 }
 
 impl Default for Appearance {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            theme: ThemePreset::Dark,
             accent: "#FF4F1F".into(),
             dynamic_accent: true,
             scale: 1.0,
             compact_lists: false,
             animations: true,
+            backdrop: WindowBackdrop::None,
+            app_icon: AppIcon::Signature,
+            start_page: StartPage::Home,
         }
     }
 }
@@ -239,6 +341,111 @@ impl Settings {
         )?;
         std::fs::rename(tmp, path)
     }
+
+    /// The settings as a file to keep or to bring to another computer. The session is not in
+    /// the settings (see the session store), so it never travels; neither does the last page.
+    pub fn export(&self) -> String {
+        let settings = Settings {
+            last_page: None,
+            ..self.clone()
+        };
+        let file = ExportFile {
+            app: EXPORT_APP.to_owned(),
+            format: EXPORT_FORMAT,
+            settings,
+        };
+        // Plain data: serialising it cannot fail.
+        serde_json::to_string_pretty(&file).unwrap_or_default()
+    }
+
+    /// Reads a file made by [`Settings::export`]. What belongs to this computer stays as it is
+    /// in `here`: where the offline library is (it moves only with its files), the output
+    /// device and the last page.
+    pub fn import(json: &str, here: &Settings) -> Result<Settings, ImportError> {
+        let value: serde_json::Value =
+            serde_json::from_str(json).map_err(|e| ImportError::NotJson(e.to_string()))?;
+        if value.get("app").and_then(|a| a.as_str()) != Some(EXPORT_APP) {
+            return Err(ImportError::NotSettings);
+        }
+        let format = value.get("format").and_then(|f| f.as_u64()).unwrap_or(0);
+        if format > u64::from(EXPORT_FORMAT) {
+            return Err(ImportError::TooNew);
+        }
+        let settings = value.get("settings").ok_or(ImportError::NotSettings)?;
+        let mut settings: Settings = serde_json::from_value(settings.clone())
+            .map_err(|e| ImportError::Invalid(e.to_string()))?;
+        settings.check().map_err(ImportError::Invalid)?;
+        settings.downloads.folder.clone_from(&here.downloads.folder);
+        settings
+            .audio
+            .output_device
+            .clone_from(&here.audio.output_device);
+        settings.last_page.clone_from(&here.last_page);
+        Ok(settings)
+    }
+
+    /// The first value out of its range, by name.
+    fn check(&self) -> Result<(), String> {
+        let within = |v: f32, range: std::ops::RangeInclusive<f32>| range.contains(&v);
+        let a = &self.appearance;
+        let accent = a.accent.strip_prefix('#').unwrap_or_default();
+        let audio = &self.audio;
+        let eq = &audio.equalizer;
+        let checks = [
+            (
+                "appearance.accent",
+                accent.len() == 6 && accent.chars().all(|c| c.is_ascii_hexdigit()),
+            ),
+            ("appearance.scale", within(a.scale, Appearance::SCALES)),
+            ("audio.volume", within(audio.volume, 0.0..=1.0)),
+            (
+                "audio.crossfade_secs",
+                within(audio.crossfade_secs, 0.0..=12.0),
+            ),
+            (
+                "audio.equalizer.bands_db",
+                eq.bands_db.iter().all(|db| within(*db, -12.0..=12.0)),
+            ),
+            (
+                "audio.equalizer.preamp_db",
+                within(eq.preamp_db, -12.0..=12.0),
+            ),
+            (
+                "downloads.concurrent",
+                (1..=8).contains(&self.downloads.concurrent),
+            ),
+        ];
+        match checks.into_iter().find(|(_, ok)| !ok) {
+            Some((name, _)) => Err(name.to_owned()),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What says that a JSON file holds DeezRust settings.
+const EXPORT_APP: &str = "DeezRust";
+/// Raised when an export can no longer be read by an older DeezRust.
+const EXPORT_FORMAT: u32 = 1;
+
+#[derive(Serialize)]
+struct ExportFile {
+    app: String,
+    format: u32,
+    settings: Settings,
+}
+
+/// Why a settings file cannot be imported.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ImportError {
+    #[error("not JSON: {0}")]
+    NotJson(String),
+    #[error("not DeezRust settings")]
+    NotSettings,
+    #[error("made by a newer DeezRust")]
+    TooNew,
+    /// A value of the wrong type or out of its range: says which.
+    #[error("invalid value: {0}")]
+    Invalid(String),
 }
 
 #[cfg(test)]
@@ -252,5 +459,107 @@ mod tests {
         assert!(s.audio.gapless);
         // Rouille, the logo's colour.
         assert_eq!(s.appearance.accent, "#FF4F1F");
+    }
+
+    #[test]
+    fn appearance_from_before_the_presets_keeps_loading() {
+        let old = r##"{"appearance":{"theme":"Light","accent":"#14B8A6","dynamic_accent":false,
+            "scale":1.25,"compact_lists":true,"animations":false}}"##;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        let a = &s.appearance;
+        assert_eq!(
+            (a.theme, a.accent.as_str(), a.scale),
+            (ThemePreset::Light, "#14B8A6", 1.25)
+        );
+        assert_eq!(a.backdrop, WindowBackdrop::None);
+        assert_eq!(a.app_icon, AppIcon::Signature);
+        assert_eq!(a.start_page, StartPage::Home);
+        assert_eq!(s.last_page, None);
+    }
+
+    #[test]
+    fn new_fields_round_trip() {
+        let mut s = Settings::default();
+        s.appearance.theme = ThemePreset::Midnight;
+        s.appearance.backdrop = WindowBackdrop::Acrylic;
+        s.appearance.app_icon = AppIcon::Tinted;
+        s.appearance.start_page = StartPage::Last;
+        s.last_page = Some("album/302127".into());
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn export_then_import_gives_the_same_settings() {
+        let mut s = Settings::default();
+        s.appearance.theme = ThemePreset::Oled;
+        s.appearance.accent = "#A238FF".into();
+        s.audio.crossfade_secs = 4.5;
+        s.language = Language::English;
+        let json = s.export();
+        assert_eq!(Settings::import(&json, &Settings::default()), Ok(s));
+    }
+
+    #[test]
+    fn exports_hold_no_session_and_no_local_state() {
+        let s = Settings {
+            last_page: Some("settings".into()),
+            ..Settings::default()
+        };
+        let json = s.export().to_lowercase();
+        for word in ["arl", "session", "token", "last_page"] {
+            assert!(!json.contains(word), "{word} in {json}");
+        }
+    }
+
+    #[test]
+    fn import_keeps_what_belongs_to_this_computer() {
+        let mut there = Settings::default();
+        there.downloads.folder = Some(PathBuf::from("E:/Ailleurs"));
+        there.audio.output_device = Some("Casque".into());
+        let mut here = Settings::default();
+        here.downloads.folder = Some(PathBuf::from("D:/Musique"));
+        here.last_page = Some("search".into());
+        let imported = Settings::import(&there.export(), &here).unwrap();
+        assert_eq!(imported.downloads.folder, here.downloads.folder);
+        assert_eq!(imported.audio.output_device, None);
+        assert_eq!(imported.last_page, here.last_page);
+    }
+
+    #[test]
+    fn import_rejects_malformed_files() {
+        let here = Settings::default();
+        let import = |json: &str| Settings::import(json, &here);
+        assert!(matches!(import("{ not json"), Err(ImportError::NotJson(_))));
+        assert_eq!(import("[1, 2]"), Err(ImportError::NotSettings));
+        assert_eq!(
+            import(r#"{"audio":{"volume":0.5}}"#),
+            Err(ImportError::NotSettings)
+        );
+        assert_eq!(
+            import(r#"{"app":"DeezRust","format":99,"settings":{}}"#),
+            Err(ImportError::TooNew)
+        );
+        assert!(matches!(
+            import(r#"{"app":"DeezRust","format":1,"settings":{"audio":{"volume":"loud"}}}"#),
+            Err(ImportError::Invalid(_))
+        ));
+        assert!(matches!(
+            import(r#"{"app":"DeezRust","format":1,"settings":{"appearance":{"theme":"Neon"}}}"#),
+            Err(ImportError::Invalid(_))
+        ));
+        assert_eq!(
+            import(r#"{"app":"DeezRust","format":1,"settings":{"audio":{"volume":3.0}}}"#),
+            Err(ImportError::Invalid("audio.volume".into()))
+        );
+        assert_eq!(
+            import(r##"{"app":"DeezRust","format":1,"settings":{"appearance":{"accent":"#12"}}}"##),
+            Err(ImportError::Invalid("appearance.accent".into()))
+        );
+        // An older export, with fewer fields, is fine.
+        assert_eq!(
+            import(r#"{"app":"DeezRust","format":1,"settings":{}}"#),
+            Ok(Settings::default())
+        );
     }
 }

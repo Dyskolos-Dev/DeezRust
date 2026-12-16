@@ -26,7 +26,11 @@ pub fn view<'a>(cx: &Ctx<'a>, podcast: &'a Podcast) -> Element<'a> {
                     text(e.title.as_str())
                         .size(size::LEAD)
                         .font(SEMIBOLD)
-                        .color(if current { cx.pal.accent } else { cx.pal.text }),
+                        .color(if current {
+                            cx.pal.accent_text
+                        } else {
+                            cx.pal.text
+                        }),
                     text(ellipsize(e.description.as_deref().unwrap_or(""), 140))
                         .size(size::SMALL + 0.5)
                         .color(cx.pal.muted),

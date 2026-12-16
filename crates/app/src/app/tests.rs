@@ -2,12 +2,16 @@
 //! iced's headless renderer.
 //!
 //! `DEEZRUST_SNAPSHOTS=<dir> cargo test -p deezrust every_page_renders` also writes each screen
-//! as a PNG there, to look at the UI without clicking through it.
+//! as a PNG there, to look at the UI without clicking through it; with
+//! `DEEZRUST_SNAPSHOTS_ONLY=dark-fr-home,settings` too, only the screens whose name holds one of
+//! these (a PNG takes a renderer of its own: the whole set takes long).
 use super::*;
 use crate::backend::mock::MockBackend;
 use crate::backend::{episode_track, DownloadState, PlayerEvent};
 use crate::ui::dialog::Dialog;
-use dz_core::settings::{Language, ThemeMode, UpdateChannel};
+use dz_core::settings::{
+    AppIcon, Appearance, Language, StartPage, ThemePreset, UpdateChannel, WindowBackdrop,
+};
 use dz_core::AudioQuality;
 use iced::advanced::renderer::Headless;
 use iced::futures::StreamExt;
@@ -101,6 +105,8 @@ async fn show_at(app: &mut App, size: Size) -> usize {
 struct Screens {
     renderer: iced::Renderer,
     png_dir: Option<PathBuf>,
+    /// Parts of the names of the screens to write; all of them when empty.
+    only: Vec<String>,
 }
 
 impl Screens {
@@ -110,7 +116,19 @@ impl Screens {
                 .await
                 .expect("a headless renderer"),
             png_dir: std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from),
+            only: std::env::var("DEEZRUST_SNAPSHOTS_ONLY")
+                .unwrap_or_default()
+                .split(',')
+                .filter(|part| !part.is_empty())
+                .map(str::to_owned)
+                .collect(),
         }
+    }
+
+    /// The directory to write `name` to, if it is wanted as a PNG.
+    fn png_dir(&self, name: &str) -> Option<&PathBuf> {
+        let wanted = self.only.is_empty() || self.only.iter().any(|part| name.contains(part));
+        self.png_dir.as_ref().filter(|_| wanted)
     }
 
     fn draw(&mut self, app: &App, name: &str) {
@@ -120,7 +138,7 @@ impl Screens {
 
     fn draw_window(&mut self, app: &App, name: &str, window: window::Id, size: Size) {
         let theme = app.theme(window);
-        if let Some(dir) = &self.png_dir {
+        if let Some(dir) = self.png_dir(name) {
             let settings = iced::Settings {
                 fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
                 default_font: theme::FONT,
@@ -175,16 +193,23 @@ fn routes() -> Vec<(&'static str, Route)> {
     ]
 }
 
+/// Every preset with a language; Système is seen light (Windows switches while it runs).
+const LOOKS: [(&str, ThemePreset, Language); 6] = [
+    ("dark-fr", ThemePreset::Dark, Language::French),
+    ("light-en", ThemePreset::Light, Language::English),
+    ("oled-fr", ThemePreset::Oled, Language::French),
+    ("rouille-en", ThemePreset::Rouille, Language::English),
+    ("midnight-fr", ThemePreset::Midnight, Language::French),
+    ("system-en", ThemePreset::System, Language::English),
+];
+
 #[tokio::test]
 async fn every_page_renders() {
     let mut screens = Screens::new().await;
-    for (look, theme, language) in [
-        ("dark-fr", ThemeMode::Dark, Language::French),
-        ("light-en", ThemeMode::Light, Language::English),
-    ] {
+    for (look, theme, language) in LOOKS {
         let mut settings = Settings::default();
         settings.appearance.theme = theme;
-        settings.appearance.compact_lists = theme == ThemeMode::Light;
+        settings.appearance.compact_lists = theme == ThemePreset::Light;
         settings.language = language;
 
         let mut app = new_app(settings.clone());
@@ -203,6 +228,10 @@ async fn every_page_renders() {
         screens.draw(&app, &format!("{look}-unreachable"));
 
         let mut app = logged_in(settings).await;
+        if theme == ThemePreset::System {
+            send(&mut app, Message::SystemTheme(Mode::Light)).await;
+            assert!(!app.preset().dark);
+        }
         app.history = History::default();
         for (name, route) in routes() {
             // Skeleton first, then the loaded page.
@@ -219,6 +248,15 @@ async fn every_page_renders() {
             send(&mut app, Message::SettingsSection(section)).await;
             screens.draw(&app, &format!("{look}-settings-{section:?}"));
         }
+        // The whole of "Personnalisation", down to "À propos".
+        send(
+            &mut app,
+            Message::SettingsSection(SettingsSection::Appearance),
+        )
+        .await;
+        let window = app.main_window.unwrap();
+        let whole = Size::new(main_window_settings().size.width, 2_600.0);
+        screens.draw_window(&app, &format!("{look}-settings-whole"), window, whole);
 
         send(&mut app, Message::SearchInput("lune".into())).await;
         for tab in SearchTab::ALL {
@@ -245,6 +283,8 @@ async fn every_page_renders() {
             show(&mut app).await;
             screens.draw(&app, &format!("{look}-dialog-{name}"));
         }
+        send(&mut app, Message::AskResetLook).await;
+        screens.draw(&app, &format!("{look}-dialog-reset"));
 
         send(&mut app, Message::Backend(BackendEvent::Online(true))).await;
         app.dialog = None;
@@ -375,12 +415,15 @@ async fn settings_round_trip() {
     use crate::pages::settings::EqPreset;
     let mut app = logged_in(Settings::default()).await;
     let changes = vec![
-        SettingsMsg::Theme(ThemeMode::Light),
+        SettingsMsg::Theme(ThemePreset::Light),
         SettingsMsg::Accent("#14b8a6".into()),
         SettingsMsg::DynamicAccent(false),
         SettingsMsg::Scale(1.25),
         SettingsMsg::CompactLists(true),
         SettingsMsg::Animations(false),
+        SettingsMsg::Backdrop(WindowBackdrop::Mica),
+        SettingsMsg::AppIcon(AppIcon::Tinted),
+        SettingsMsg::StartPage(StartPage::Last),
         SettingsMsg::OutputDevice(Some("Casque".into())),
         SettingsMsg::StreamingQuality(AudioQuality::Flac),
         SettingsMsg::DownloadQuality(AudioQuality::Mp3_128),
@@ -425,12 +468,220 @@ async fn settings_round_trip() {
 
     // Live effect, and the same look after a restart.
     for app in [&app, &new_app(reloaded)] {
-        assert!(!app.dark());
+        assert!(!app.preset().dark);
         assert_eq!(theme::to_hex(app.accent()), "#14B8A6");
         assert_eq!(app.scale_factor(app.main_window.unwrap()), 1.25);
         assert_eq!(app.i18n.lang, Lang::En);
         let eq = &app.settings.audio.equalizer;
         assert_eq!((eq.preset.as_str(), eq.bands_db[3]), ("Custom", -4.5));
+        let look = &app.settings.appearance;
+        assert_eq!(look.backdrop, WindowBackdrop::Mica);
+        assert_eq!(look.app_icon, AppIcon::Tinted);
+        assert_eq!(look.start_page, StartPage::Last);
+    }
+}
+
+#[tokio::test]
+async fn every_preset_switches_live() {
+    let mut app = logged_in(Settings::default()).await;
+    let mut seen = Vec::new();
+    for theme in ThemePreset::ALL {
+        send(&mut app, Message::Settings(SettingsMsg::Theme(theme))).await;
+        let pal = app.pal();
+        assert_eq!(app.preset().dark, pal.dark);
+        if theme != ThemePreset::System {
+            assert!(!seen.contains(&pal.bg), "{theme:?} looks like another one");
+        }
+        seen.push(pal.bg);
+    }
+    // Système follows Windows as it switches.
+    send(&mut app, Message::SystemTheme(Mode::Light)).await;
+    assert!(!app.pal().dark);
+    send(&mut app, Message::SystemTheme(Mode::Dark)).await;
+    assert!(app.pal().dark);
+}
+
+/// "Réinitialiser la personnalisation" asks first, then puts only the look back.
+#[tokio::test]
+async fn resetting_the_look_asks_and_leaves_the_rest() {
+    let mut app = logged_in(Settings::default()).await;
+    for change in [
+        SettingsMsg::Theme(ThemePreset::Midnight),
+        SettingsMsg::Accent("#3B82F6".into()),
+        SettingsMsg::Backdrop(WindowBackdrop::Acrylic),
+        SettingsMsg::AppIcon(AppIcon::Light),
+        SettingsMsg::StartPage(StartPage::Search),
+        SettingsMsg::Scale(1.5),
+        SettingsMsg::Language(Language::English),
+        SettingsMsg::Crossfade(3.0),
+    ] {
+        send(&mut app, Message::Settings(change)).await;
+    }
+    send(&mut app, Message::AskResetLook).await;
+    assert!(matches!(app.dialog, Some(Dialog::ResetLook)));
+    assert_eq!(app.settings.appearance.theme, ThemePreset::Midnight);
+    send(&mut app, Message::CloseDialog).await;
+    assert_eq!(app.settings.appearance.theme, ThemePreset::Midnight);
+
+    send(&mut app, Message::AskResetLook).await;
+    send(&mut app, Message::ResetLook).await;
+    assert!(app.dialog.is_none());
+    assert_eq!(app.settings.appearance, Appearance::default());
+    assert_eq!(app.accent_input, "#FF4F1F");
+    assert_eq!(app.settings.language, Language::English);
+    assert_eq!(app.settings.audio.crossfade_secs, 3.0);
+    assert!(app.settings_dirty.is_some());
+    assert!(app.toasts.iter().any(|t| t.kind == ToastKind::Success));
+}
+
+#[tokio::test]
+async fn importing_settings_applies_them_or_says_why_not() {
+    let mut app = logged_in(Settings::default()).await;
+    let mut other = Settings::default();
+    other.appearance.theme = ThemePreset::Rouille;
+    other.appearance.accent = "#A238FF".into();
+    other.language = Language::English;
+    other.downloads.folder = Some(PathBuf::from("Z:/Elsewhere"));
+
+    let before = app.settings.clone();
+    for junk in [
+        "{ not json",
+        r#"{"theme":"Dark"}"#,
+        r#"{"app":"DeezRust","format":1,"settings":{"audio":{"volume":9}}}"#,
+    ] {
+        app.toasts.clear();
+        send(&mut app, Message::SettingsFileRead(Some(Ok(junk.into())))).await;
+        assert_eq!(app.settings, before, "{junk}");
+        let toast = app.toasts.last().expect("the user is told");
+        assert_eq!(toast.kind, ToastKind::Error);
+        assert!(
+            toast.text.starts_with("Import impossible"),
+            "{}",
+            toast.text
+        );
+    }
+    app.toasts.clear();
+    send(
+        &mut app,
+        Message::SettingsFileRead(Some(Err("disque".into()))),
+    )
+    .await;
+    assert_eq!(app.toasts.last().map(|t| t.kind), Some(ToastKind::Error));
+    // Giving up the file dialog changes nothing and says nothing.
+    app.toasts.clear();
+    send(&mut app, Message::SettingsFileRead(None)).await;
+    assert!(app.toasts.is_empty());
+
+    send(
+        &mut app,
+        Message::SettingsFileRead(Some(Ok(other.export()))),
+    )
+    .await;
+    assert_eq!(app.settings.appearance.theme, ThemePreset::Rouille);
+    assert_eq!(app.settings.appearance.accent, "#A238FF");
+    // Live: the language switched, and the library did not move.
+    assert_eq!(app.i18n.lang, Lang::En);
+    assert_eq!(app.settings.downloads.folder, None);
+    assert!(app.settings_dirty.is_some());
+    assert_eq!(app.toasts.last().map(|t| t.kind), Some(ToastKind::Success));
+}
+
+/// Where DeezRust opens, for each start page; without network, on the downloads whatever the
+/// setting.
+#[tokio::test]
+async fn the_app_opens_on_the_chosen_start_page() {
+    for (page, last, expected) in [
+        (StartPage::Home, None, Route::Home),
+        (StartPage::Flow, None, Route::Home),
+        (StartPage::Library, None, Route::Favourites),
+        (StartPage::Search, None, Route::Search),
+        (StartPage::Downloaded, None, Route::Downloaded),
+        (StartPage::Last, Some("album/2000"), Route::Album(2_000)),
+        (StartPage::Last, Some("nowhere"), Route::Home),
+        (StartPage::Last, None, Route::Home),
+    ] {
+        let mut settings = Settings::default();
+        settings.appearance.start_page = page;
+        settings.last_page = last.map(str::to_owned);
+        let app = logged_in(settings).await;
+        assert_eq!(app.history.current(), &expected, "{page:?} {last:?}");
+        // Flow plays at once, in place of the queue left paused; nothing else plays.
+        assert_eq!(app.playback.playing, page == StartPage::Flow, "{page:?}");
+    }
+
+    let mut settings = Settings::default();
+    settings.appearance.start_page = StartPage::Search;
+    let mut app = new_app(settings);
+    let user = app.backend.restore_session().await.unwrap().unwrap().user;
+    let offline = Message::SessionRestored(Ok(Some(SignedIn {
+        user,
+        offline: true,
+    })));
+    send(&mut app, offline).await;
+    assert_eq!(app.history.current(), &Route::Downloaded);
+}
+
+#[tokio::test]
+async fn flow_does_not_start_by_itself_out_of_sight() {
+    let mut settings = Settings::default();
+    settings.appearance.start_page = StartPage::Flow;
+    let mut app = new_app(settings);
+    app.quiet_start = true;
+    let restored = app.backend.restore_session().await;
+    send(&mut app, Message::SessionRestored(restored)).await;
+    assert_eq!(app.history.current(), &Route::Home);
+    assert!(!app.playback.playing);
+}
+
+/// The page is remembered as the user goes, and saved only when it is the start page.
+#[tokio::test]
+async fn the_last_page_is_remembered() {
+    let mut app = logged_in(Settings::default()).await;
+    app.settings_dirty = None;
+    send(&mut app, Message::Navigate(Route::Album(2_000))).await;
+    assert_eq!(app.settings.last_page.as_deref(), Some("album/2000"));
+    assert!(
+        app.settings_dirty.is_none(),
+        "not the start page: not saved"
+    );
+
+    send(
+        &mut app,
+        Message::Settings(SettingsMsg::StartPage(StartPage::Last)),
+    )
+    .await;
+    app.settings_dirty = None;
+    send(&mut app, Message::Navigate(Route::Artist(1_000))).await;
+    assert!(app.settings_dirty.is_some());
+    let reopened = logged_in(app.settings.clone()).await;
+    assert_eq!(reopened.history.current(), &Route::Artist(1_000));
+}
+
+/// Where Windows has no material for the title bar, the choice is greyed out and shows "Aucun".
+#[tokio::test]
+async fn the_title_bar_material_is_greyed_out_where_windows_has_none() {
+    let settings = Settings {
+        language: Language::French,
+        ..Settings::default()
+    };
+    // Tall enough for the whole section.
+    let size = Size::new(1320.0, 2400.0);
+    for (materials, takes) in [(None, true), (Some(true), true), (Some(false), false)] {
+        let mut app = logged_in(settings.clone()).await;
+        send(&mut app, Message::Navigate(Route::Settings)).await;
+        app.materials = materials;
+        let mut ui = simulate_at(&app, size);
+        ui.click("Mica").expect("the Mica choice is shown");
+        let picked = ui.into_messages().any(|m| {
+            matches!(
+                m,
+                Message::Settings(SettingsMsg::Backdrop(WindowBackdrop::Mica))
+            )
+        });
+        assert_eq!(picked, takes, "{materials:?}");
+        let mut ui = simulate_at(&app, size);
+        let note = ui.find("Nécessite Windows 11 (version 22H2 ou plus récente).");
+        assert_eq!(note.is_ok(), !takes, "{materials:?}");
     }
 }
 
@@ -1358,7 +1609,7 @@ async fn the_player_bar_cover_opens_the_full_screen_player() {
 #[tokio::test]
 async fn the_account_menu_opens_readable_in_both_themes() {
     let png_dir = std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from);
-    for (look, theme) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+    for (look, theme, _) in LOOKS {
         let mut settings = Settings {
             language: Language::French,
             ..Settings::default()

@@ -101,8 +101,9 @@ fn update_banner<'a>(app: &'a App, cx: &Ctx<'a>) -> Option<Element<'a>> {
         }
         _ => return None,
     };
-    let action =
-        |key: &'static str, message| link(pal, cx.t(key), size::SMALL + 0.5, pal.accent, message);
+    let action = |key: &'static str, message| {
+        link(pal, cx.t(key), size::SMALL + 0.5, pal.accent_text, message)
+    };
     let mut bar = row![
         icon(Icon::Sparkles, 16.0).color(pal.accent),
         text(label).size(size::SMALL + 0.5).font(SEMIBOLD),

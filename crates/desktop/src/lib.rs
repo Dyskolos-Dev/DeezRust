@@ -8,6 +8,7 @@
 //! | [`hotkeys`] | Global keyboard shortcuts |
 //! | [`autostart`] | Start with Windows (`HKCU\...\Run`, with `--minimized`) |
 //! | [`notify`] | Optional toast on track change |
+//! | [`titlebar`] | The main window's title bar: theme colours or a Windows 11 material |
 //!
 //! Everything the user can trigger from outside the app (media keys, tray menu, global hotkeys,
 //! SMTC overlay) arrives as a [`DesktopEvent`] on one `std::sync::mpsc` channel: build it with
@@ -26,6 +27,7 @@ pub mod discord;
 pub mod hotkeys;
 pub mod media;
 pub mod notify;
+pub mod titlebar;
 pub mod tray;
 
 use dz_core::Track;
