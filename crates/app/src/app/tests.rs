@@ -4,7 +4,9 @@
 //! `DEEZRUST_SNAPSHOTS=<dir> cargo test -p deezrust every_page_renders` also writes each screen
 //! as a PNG there, to look at the UI without clicking through it.
 use super::*;
-use crate::backend::{DownloadState, PlayerEvent};
+use crate::backend::mock::MockBackend;
+use crate::backend::{episode_track, DownloadState, PlayerEvent};
+use crate::ui::dialog::Dialog;
 use dz_core::settings::{Language, ThemeMode, UpdateChannel};
 use dz_core::AudioQuality;
 use iced::advanced::renderer::Headless;
@@ -68,6 +70,28 @@ async fn logged_in(settings: Settings) -> App {
     app
 }
 
+/// Draws the window as a screen would, until every picture that comes into view has loaded.
+async fn show(app: &mut App) -> usize {
+    let mut loaded = 0;
+    for _ in 0..4 {
+        let mut ui = simulate(app);
+        let frame = window::Event::RedrawRequested(Instant::now());
+        ui.simulate([iced::Event::Window(frame)]);
+        let wanted: Vec<_> = ui
+            .into_messages()
+            .filter(|m| matches!(m, Message::WantPicture(..)))
+            .collect();
+        if wanted.is_empty() {
+            return loaded;
+        }
+        loaded += wanted.len();
+        for message in wanted {
+            send(app, message).await;
+        }
+    }
+    panic!("pictures keep being asked for");
+}
+
 /// Draws screens headlessly. One renderer serves them all: setting one up is slow.
 struct Screens {
     renderer: iced::Renderer,
@@ -128,6 +152,7 @@ fn routes() -> Vec<(&'static str, Route)> {
         ("albums", Route::Albums),
         ("artists", Route::Artists),
         ("podcasts", Route::Podcasts),
+        ("history", Route::History),
         ("downloaded", Route::Downloaded),
         ("downloads", Route::Downloads),
         ("settings", Route::Settings),
@@ -135,6 +160,13 @@ fn routes() -> Vec<(&'static str, Route)> {
         ("artist", Route::Artist(1_000)),
         ("playlist", Route::Playlist(3_001)),
         ("podcast", Route::Podcast(4_000)),
+        (
+            "channel",
+            Route::Channel {
+                target: "channels/jazz".into(),
+                title: "Jazz".into(),
+            },
+        ),
     ]
 }
 
@@ -157,6 +189,13 @@ async fn every_page_renders() {
             ..LoginForm::default()
         });
         screens.draw(&app, &format!("{look}-login"));
+        app.session = Session::LoggedOut(LoginForm {
+            window: true,
+            ..LoginForm::default()
+        });
+        screens.draw(&app, &format!("{look}-login-window"));
+        app.session = Session::Unreachable("…".into());
+        screens.draw(&app, &format!("{look}-unreachable"));
 
         let mut app = logged_in(settings).await;
         app.history = History::default();
@@ -166,7 +205,7 @@ async fn every_page_renders() {
             screens.draw(&app, &format!("{look}-{name}-loading"));
             settle(&mut app, load).await;
             assert_eq!(app.history.current(), &route);
-            assert!(app.images.pending().is_empty(), "{name}: pictures missing");
+            show(&mut app).await;
             screens.draw(&app, &format!("{look}-{name}"));
         }
 
@@ -188,6 +227,18 @@ async fn every_page_renders() {
         for panel in [Panel::Queue, Panel::Lyrics] {
             send(&mut app, Message::TogglePanel(panel)).await;
             screens.draw(&app, &format!("{look}-panel-{panel:?}"));
+        }
+
+        send(&mut app, Message::Backend(BackendEvent::Online(false))).await;
+        let track = app.playback.queue[0].clone();
+        for (name, dialog) in [
+            ("add", PlaylistMsg::Pick(vec![track.clone()])),
+            ("new", PlaylistMsg::New(vec![track])),
+            ("delete", PlaylistMsg::AskDelete(3_000, "Playlist".into())),
+        ] {
+            send(&mut app, Message::Playlist(dialog)).await;
+            show(&mut app).await;
+            screens.draw(&app, &format!("{look}-dialog-{name}"));
         }
 
         let mini = window::Id::unique();
@@ -578,6 +629,231 @@ async fn mini_player_buttons_work_and_the_rest_drags_the_window() {
                 Message::Player(PlayerCommand::TogglePause),
                 Message::MiniDrag
             ]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn pictures_load_when_they_come_into_view() {
+    let mut app = logged_in(Settings::default()).await;
+    let track = app.library.favourites.get().unwrap()[0].clone();
+    let tracks: Vec<Track> = (0..3_000)
+        .map(|i| {
+            let mut track = track.clone();
+            track.id = 900_000 + i;
+            track.album.cover.md5 = format!("cover-{i}");
+            track
+        })
+        .collect();
+    app.library.favourites = Loadable::Loaded(tracks);
+    app.history.push(Route::Favourites);
+    let loaded = show(&mut app).await;
+    assert!(
+        (10..60).contains(&loaded),
+        "{loaded} pictures for one screen"
+    );
+    assert_eq!(show(&mut app).await, 0, "nothing loads twice");
+}
+
+#[tokio::test]
+async fn logging_in_from_the_deezer_window() {
+    let mut app = new_app(Settings::default());
+    app.session = Session::LoggedOut(LoginForm::default());
+    let window = app.update(Message::Login(LoginMsg::WithDeezer));
+    let is_open = |app: &App| match &app.session {
+        Session::LoggedOut(form) => form.window,
+        other => panic!("{other:?}"),
+    };
+    assert!(is_open(&app));
+    // Closed without logging in: back to the form, with no complaint.
+    send(&mut app, Message::Login(LoginMsg::WindowDone(Ok(None)))).await;
+    assert!(!is_open(&app));
+    settle(&mut app, window).await;
+    assert!(matches!(app.session, Session::LoggedIn(_)));
+    // A late answer does not log out.
+    let late = Err(BackendError::new("late"));
+    send(&mut app, Message::Login(LoginMsg::WindowDone(late))).await;
+    assert!(matches!(app.session, Session::LoggedIn(_)));
+}
+
+#[tokio::test]
+async fn an_expired_session_goes_back_to_login_and_says_why() {
+    let mut app = logged_in(Settings::default()).await;
+    send(
+        &mut app,
+        Message::Backend(BackendEvent::SignedOut("expired".into())),
+    )
+    .await;
+    match &app.session {
+        Session::LoggedOut(form) => assert_eq!(form.error.as_deref(), Some("expired")),
+        other => panic!("{other:?}"),
+    }
+    assert!(app.library.favourites.is_loading() && app.own_playlists.is_empty());
+    // The calls that failed with it say nothing more.
+    let refused = BackendError::with_kind(ErrorKind::SignedOut, "expired");
+    send(&mut app, Message::Done(Err(refused))).await;
+    assert!(app.toasts.is_empty());
+}
+
+#[tokio::test]
+async fn without_network_at_start_the_session_is_tried_again() {
+    let mut app = new_app(Settings::default());
+    let down = || BackendError::with_kind(ErrorKind::Network, "down");
+    send(&mut app, Message::SessionRestored(Err(down()))).await;
+    assert!(matches!(&app.session, Session::Unreachable(e) if e == "down"));
+    send(&mut app, Message::RetrySession).await;
+    assert!(matches!(app.session, Session::LoggedIn(_)));
+}
+
+#[tokio::test]
+async fn a_network_loss_shows_a_banner_and_failed_pages_come_back() {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    let banner = app.i18n.t("offline.banner");
+    assert!(simulate(&app).find(banner).is_err());
+    send(&mut app, Message::Navigate(Route::Album(2_000))).await;
+    let down = BackendError::with_kind(ErrorKind::Network, "down");
+    app.albums
+        .insert(2_000, Loadable::Failed(down.text.clone()));
+    send(&mut app, Message::Backend(BackendEvent::Online(false))).await;
+    assert!(simulate(&app).find(banner).is_ok());
+    // What was loaded stays; the failure is told once.
+    for _ in 0..2 {
+        let failed = Loaded::Favourites(Err(down.clone()));
+        send(&mut app, Message::Loaded(Box::new(failed))).await;
+    }
+    assert!(app.library.favourites.get().is_some());
+    assert_eq!(app.toasts.len(), 1);
+
+    send(&mut app, Message::Backend(BackendEvent::Online(true))).await;
+    assert!(simulate(&app).find(banner).is_err());
+    assert!(app.albums[&2_000].get().is_some());
+}
+
+#[tokio::test]
+async fn own_playlists_can_be_created_changed_and_deleted() {
+    let mut app = logged_in(Settings::default()).await;
+    let tracks = app.library.favourites.get().unwrap()[..3].to_vec();
+    let playlist = |msg| Message::Playlist(msg);
+    let named = |app: &App, title: &str| {
+        let list = app.library.playlists.get().unwrap();
+        list.iter().find(|p| p.title == title).map(|p| p.id)
+    };
+
+    send(&mut app, playlist(PlaylistMsg::New(tracks[..2].to_vec()))).await;
+    send(&mut app, playlist(PlaylistMsg::Submit)).await;
+    assert!(app.dialog.is_some(), "a name is needed");
+    send(&mut app, playlist(PlaylistMsg::Title(" Mine ".into()))).await;
+    send(&mut app, playlist(PlaylistMsg::Submit)).await;
+    assert!(app.dialog.is_none());
+    let id = named(&app, "Mine").expect("in the sidebar");
+    assert!(app.own_playlists.contains(&id));
+
+    send(&mut app, playlist(PlaylistMsg::Pick(tracks[2..].to_vec()))).await;
+    send(&mut app, playlist(PlaylistMsg::AddTo(id, "Mine".into()))).await;
+    send(&mut app, Message::Navigate(Route::Playlist(id))).await;
+    let shown = |app: &App| app.playlists[&id].get().unwrap().tracks.clone();
+    assert_eq!(shown(&app), tracks);
+
+    send(
+        &mut app,
+        playlist(PlaylistMsg::Remove(id, Box::new(tracks[0].clone()))),
+    )
+    .await;
+    assert_eq!(shown(&app), tracks[1..]);
+
+    send(&mut app, playlist(PlaylistMsg::Rename(id, "Mine".into()))).await;
+    send(&mut app, playlist(PlaylistMsg::Title("Other".into()))).await;
+    send(&mut app, playlist(PlaylistMsg::Submit)).await;
+    assert_eq!(named(&app, "Other"), Some(id));
+
+    send(
+        &mut app,
+        playlist(PlaylistMsg::AskDelete(id, "Other".into())),
+    )
+    .await;
+    assert!(named(&app, "Other").is_some(), "asks first");
+    send(&mut app, playlist(PlaylistMsg::Submit)).await;
+    assert_eq!(named(&app, "Other"), None);
+    assert_eq!(app.history.current(), &Route::Playlists);
+}
+
+#[tokio::test]
+async fn escape_closes_a_dialog_and_keys_stay_in_it() {
+    use keyboard::{key::Named, Key, Modifiers};
+    let mut app = logged_in(Settings::default()).await;
+    let playing = app.playback.playing;
+    send(&mut app, Message::Playlist(PlaylistMsg::New(Vec::new()))).await;
+    assert!(matches!(app.dialog, Some(Dialog::Name { .. })));
+    send(&mut app, key(Key::Named(Named::Space), Modifiers::empty())).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.playing, playing);
+    send(&mut app, key(Key::Named(Named::Escape), Modifiers::empty())).await;
+    assert!(app.dialog.is_none());
+}
+
+#[tokio::test]
+async fn albums_and_artists_are_saved_to_the_library() {
+    let mut app = logged_in(Settings::default()).await;
+    for (route, collection) in [
+        (Route::Album(2_001), Collection::Album(2_001)),
+        (Route::Artist(1_000), Collection::Artist(1_000)),
+        (Route::Playlist(3_001), Collection::Playlist(3_001)),
+    ] {
+        send(&mut app, Message::Navigate(route)).await;
+        let before = app.is_saved(&collection);
+        for expected in [!before, before] {
+            send(&mut app, Message::ToggleSaved(collection.clone())).await;
+            assert_eq!(app.is_saved(&collection), expected, "{collection:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_mix_says_where_it_comes_from_and_shuffling_starts_anywhere() {
+    let mut app = logged_in(Settings::default()).await;
+    let loaded = |tracks: Vec<Track>, shuffle| Message::CollectionLoaded {
+        tracks: Ok(tracks),
+        shuffle,
+        mix: None,
+    };
+    let tracks = app.library.favourites.get().unwrap().clone();
+    let mut starts = HashSet::new();
+    for _ in 0..40 {
+        send(&mut app, loaded(tracks.clone(), true)).await;
+        sync(&mut app).await;
+        starts.insert(app.playback.track.as_ref().unwrap().id);
+    }
+    assert!(starts.len() > 1);
+    send(&mut app, loaded(Vec::new(), false)).await;
+    let nothing = app.i18n.t("toast.nothing_to_play");
+    assert!(app.toasts.iter().any(|t| t.text == nothing));
+    assert!(app.playback.track.is_some(), "what plays goes on");
+}
+
+#[tokio::test]
+async fn episodes_play_from_their_podcast() {
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Podcast(4_000))).await;
+    let podcast = app.podcasts[&4_000].get().unwrap().clone();
+    let source = TrackSource::Podcast(4_000);
+    send(&mut app, Message::PlayFrom(source, 1)).await;
+    sync(&mut app).await;
+    let expected = episode_track(&podcast.episodes[1], &podcast.title);
+    assert_eq!(app.playback.track.as_ref(), Some(&expected));
+    // Its title in the player bar leads back to the podcast.
+    send(&mut app, Message::Navigate(Route::Home)).await;
+    let mut ui = simulate(&app);
+    ui.click(expected.title.as_str()).unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Navigate(Route::Podcast(4_000))]
         ),
         "{messages:?}"
     );

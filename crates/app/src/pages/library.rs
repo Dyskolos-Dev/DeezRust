@@ -3,7 +3,7 @@ use crate::app::{App, Ctx, Element, Loadable, Message, TrackSource};
 use crate::pages::{inset, notice, padded, page_title};
 use crate::ui::theme::{size, space};
 use crate::ui::widgets::buttons::fab;
-use crate::ui::widgets::carousel::grid;
+use crate::ui::widgets::carousel::{cards_in_reach, grid};
 use crate::ui::widgets::cover::item_card;
 use crate::ui::widgets::icons::Icon;
 use crate::ui::widgets::skeleton;
@@ -68,6 +68,20 @@ pub fn favourites<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     )
 }
 
+pub fn history<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    tracks_page(
+        cx,
+        cx.t("nav.history"),
+        &app.library.history,
+        TrackSource::History,
+        (
+            Icon::History,
+            cx.t("library.no_history_title"),
+            cx.t("library.no_history"),
+        ),
+    )
+}
+
 pub fn downloaded<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     tracks_page(
         cx,
@@ -97,7 +111,12 @@ fn grid_page<'a, T>(
             cx.t("library.empty_title"),
             cx.t("library.empty").to_owned(),
         ),
-        Loadable::Loaded(list) => grid(list.iter().map(|x| item_card(cx, &to_item(x))).collect()),
+        Loadable::Loaded(list) => grid(
+            list.iter()
+                .take(cards_in_reach(cx))
+                .map(|x| item_card(cx, &to_item(x)))
+                .collect(),
+        ),
     };
     let count = data.get().map(|l| l.len().to_string());
     padded(column![inset(title_row(cx, title, count, None)), body].spacing(space::XL))

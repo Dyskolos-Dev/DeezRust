@@ -1,6 +1,6 @@
 //! The persistent player bar at the bottom of the main window.
 use crate::app::{App, Ctx, Element, Message, Panel};
-use crate::backend::{PlayerCommand, RepeatMode};
+use crate::backend::{is_episode, PlayerCommand, RepeatMode};
 use crate::route::Route;
 use crate::ui::shell::{device_picker, toggle_icon};
 use crate::ui::style;
@@ -117,11 +117,25 @@ fn now_playing<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             .color(pal.muted)
             .into();
     };
+    let episode = is_episode(track);
+    let page = if episode {
+        Route::Podcast(track.album.id)
+    } else {
+        Route::Album(track.album.id)
+    };
+    let artists: Element<'a> = if episode {
+        text(track.album.title.as_str())
+            .size(size::SMALL)
+            .color(pal.muted)
+            .into()
+    } else {
+        artist_links(cx, &track.artists, size::SMALL, pal.muted)
+    };
     let favourite = cx.favourites.contains(&track.id);
     let cover = button(art(cx, &track.album.cover, 56.0, radius::S))
         .padding(0)
         .style(style::ghost(pal, radius::S))
-        .on_press(Message::Navigate(Route::Album(track.album.id)));
+        .on_press(Message::Navigate(page.clone()));
     row![
         cover,
         column![
@@ -130,14 +144,14 @@ fn now_playing<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 track.title.as_str(),
                 size::BODY,
                 pal.text,
-                Message::Navigate(Route::Album(track.album.id)),
+                Message::Navigate(page),
             ))
             .clip(true),
-            artist_links(cx, &track.artists, size::SMALL, pal.muted),
+            artists,
         ]
         .spacing(space::XXS)
         .width(Length::Shrink),
-        heart(pal, track, favourite),
+        (!episode).then(|| heart(pal, track, favourite)),
     ]
     .spacing(space::M)
     .align_y(Alignment::Center)

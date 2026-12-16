@@ -50,3 +50,9 @@ pub fn explore<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         .spacing(space::XL),
     )
 }
+
+/// A page of Deezer opened from a tile (a genre, a mood…).
+pub fn channel<'a>(app: &'a App, cx: &Ctx<'a>, target: &str, title: &'a str) -> Element<'a> {
+    let data = app.channels.get(target).unwrap_or(&Loadable::Loading);
+    padded(column![inset(page_title(title)), sections(cx, data)].spacing(space::XL))
+}

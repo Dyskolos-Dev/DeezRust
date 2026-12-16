@@ -1,0 +1,204 @@
+//! Dialogs over the main window: pick a playlist, name one, confirm its removal.
+use crate::app::{App, Ctx, Element, Message, TrackSource};
+use crate::backend::BackendResult;
+use crate::ui::style;
+use crate::ui::theme::{radius, size, space, BOLD, SEMIBOLD};
+use crate::ui::widgets::buttons::{danger, icon_button, primary, secondary};
+use crate::ui::widgets::cover::art;
+use crate::ui::widgets::ellipsize;
+use crate::ui::widgets::icons::{icon, Icon};
+use dz_core::{Id, Playlist, Track};
+use iced::widget::{
+    button, column, container, mouse_area, opaque, row, scrollable, space as gap, text, text_input,
+    Column,
+};
+use iced::{Alignment, Color, Length};
+
+pub const NAME_INPUT: &str = "playlist-name";
+const WIDTH: f32 = 420.0;
+
+#[derive(Debug, Clone)]
+pub enum Dialog {
+    /// Which playlist should these tracks go to?
+    PickPlaylist(Vec<Track>),
+    /// A new playlist holding `tracks`, or a new name for the one with this `id`.
+    Name {
+        id: Option<Id>,
+        title: String,
+        tracks: Vec<Track>,
+        busy: bool,
+    },
+    Delete {
+        id: Id,
+        title: String,
+        busy: bool,
+    },
+}
+
+/// What happens to the user's playlists.
+#[derive(Debug, Clone)]
+pub enum PlaylistMsg {
+    /// Ask where to add these tracks.
+    Pick(Vec<Track>),
+    PickAll(TrackSource),
+    /// Ask for the name of a new playlist holding these tracks.
+    New(Vec<Track>),
+    Rename(Id, String),
+    AskDelete(Id, String),
+    /// The name field of the dialog.
+    Title(String),
+    /// The main button of the dialog.
+    Submit,
+    Close,
+    Created(BackendResult<Id>),
+    Renamed(Id, String, BackendResult<()>),
+    Deleted(Id, BackendResult<()>),
+    /// Adds the tracks of the dialog to this playlist.
+    AddTo(Id, String),
+    Added(String, BackendResult<()>),
+    Remove(Id, Box<Track>),
+    Removed(Id, BackendResult<()>),
+}
+
+fn send(msg: PlaylistMsg) -> Message {
+    Message::Playlist(msg)
+}
+
+/// The dialog over a dimmed window; a click outside closes it.
+pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
+    let pal = cx.pal;
+    let (title, body) = match dialog {
+        Dialog::PickPlaylist(tracks) => {
+            (cx.t("playlist.add_title"), add_to_playlist(app, cx, tracks))
+        }
+        Dialog::Name {
+            id, title, busy, ..
+        } => {
+            let heading = match id {
+                Some(_) => cx.t("playlist.rename"),
+                None => cx.t("playlist.new"),
+            };
+            (heading, name(cx, title, id.is_some(), *busy))
+        }
+        Dialog::Delete { title, busy, .. } => (cx.t("playlist.delete"), delete(cx, title, *busy)),
+    };
+    let head = row![
+        text(title).size(size::H3).font(BOLD).width(Length::Fill),
+        icon_button(pal, Icon::X, 16.0, false, Some(send(PlaylistMsg::Close))),
+    ]
+    .align_y(Alignment::Center);
+    let card = container(column![head, body].spacing(space::L))
+        .width(WIDTH)
+        .padding(space::XL)
+        .style(style::elevated(pal));
+    let dim = Color {
+        a: 0.55,
+        ..Color::BLACK
+    };
+    opaque(
+        mouse_area(
+            container(opaque(card))
+                .center(Length::Fill)
+                .style(style::filled(dim, 0.0)),
+        )
+        .on_press(send(PlaylistMsg::Close)),
+    )
+}
+
+fn entry<'a>(
+    cx: &Ctx<'a>,
+    picture: Element<'a>,
+    title: String,
+    message: PlaylistMsg,
+) -> Element<'a> {
+    button(
+        row![picture, text(title).size(size::BODY).font(SEMIBOLD)]
+            .spacing(space::M)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fill)
+    .padding(space::S)
+    .style(style::ghost(cx.pal, radius::S))
+    .on_press(send(message))
+    .into()
+}
+
+fn add_to_playlist<'a>(app: &'a App, cx: &Ctx<'a>, tracks: &[Track]) -> Element<'a> {
+    let new = entry(
+        cx,
+        container(icon(Icon::Plus, 20.0).color(cx.pal.accent))
+            .center(40)
+            .style(style::filled(cx.pal.card, radius::S))
+            .into(),
+        cx.t("playlist.new").to_owned(),
+        PlaylistMsg::New(tracks.to_vec()),
+    );
+    let own = |p: &&Playlist| app.own_playlists.contains(&p.id);
+    let playlists = app.library.playlists.get().into_iter().flatten();
+    let entries = playlists.filter(own).map(|p| {
+        entry(
+            cx,
+            art(cx, &p.picture, 40.0, radius::S),
+            ellipsize(&p.title, 40),
+            PlaylistMsg::AddTo(p.id, p.title.clone()),
+        )
+    });
+    let list = Column::with_children(std::iter::once(new).chain(entries)).spacing(space::XXS);
+    container(
+        scrollable(list)
+            .direction(style::slim())
+            .style(style::scroll(cx.pal)),
+    )
+    .max_height(420)
+    .into()
+}
+
+fn buttons<'a>(cx: &Ctx<'a>, main: Element<'a>) -> Element<'a> {
+    let cancel = secondary(
+        cx.pal,
+        None,
+        cx.t("action.cancel"),
+        Some(send(PlaylistMsg::Close)),
+    );
+    row![gap().width(Length::Fill), cancel, main]
+        .spacing(space::S)
+        .into()
+}
+
+fn name<'a>(cx: &Ctx<'a>, title: &'a str, rename: bool, busy: bool) -> Element<'a> {
+    let submit = (!busy && !title.trim().is_empty()).then(|| send(PlaylistMsg::Submit));
+    let field = text_input(cx.t("playlist.name"), title)
+        .id(NAME_INPUT)
+        .on_input(|s| send(PlaylistMsg::Title(s)))
+        .on_submit_maybe(submit.clone())
+        .padding([space::M, space::L])
+        .size(size::BODY)
+        .style(style::field(cx.pal));
+    let label = if rename {
+        cx.t("action.save")
+    } else {
+        cx.t("action.create")
+    };
+    column![
+        field,
+        buttons(cx, primary(cx.pal, None, label, submit).into())
+    ]
+    .spacing(space::L)
+    .into()
+}
+
+fn delete<'a>(cx: &Ctx<'a>, title: &str, busy: bool) -> Element<'a> {
+    let question = cx.i18n.tf("playlist.delete_confirm", &[("title", title)]);
+    let confirm = danger(
+        cx.pal,
+        Some(Icon::Trash2),
+        cx.t("action.delete"),
+        (!busy).then(|| send(PlaylistMsg::Submit)),
+    );
+    column![
+        text(question).size(size::BODY).color(cx.pal.muted),
+        buttons(cx, confirm.into())
+    ]
+    .spacing(space::L)
+    .into()
+}

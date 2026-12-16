@@ -61,6 +61,15 @@ pub fn section<'a>(
     .into()
 }
 
+/// How many cards of a grid to build: those down to a few screens below the view. More come as
+/// the page scrolls.
+pub fn cards_in_reach(cx: &Ctx<'_>) -> usize {
+    const ROW: f32 = layout::CARD;
+    // More than any window shows side by side.
+    const PER_ROW: usize = 16;
+    ((cx.scroll + 3_000.0) / ROW) as usize * PER_ROW
+}
+
 /// A wrapping grid of cards (library pages).
 pub fn grid<'a>(cards: Vec<Element<'a>>) -> Element<'a> {
     row(cards)

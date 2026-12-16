@@ -276,7 +276,23 @@ impl Catalog {
                 .collect()
         };
         if explore {
+            let genres = [("rock", "Rock"), ("jazz", "Jazz"), ("electro", "Electro")];
             return vec![
+                Section {
+                    title: title("Genres", "Genres"),
+                    subtitle: None,
+                    items: (0..)
+                        .zip(genres)
+                        .map(|(n, (id, name))| {
+                            Item::Mix(Mix {
+                                id: format!("page:channels/{id}"),
+                                title: name.to_owned(),
+                                subtitle: None,
+                                picture: picture("misc", 900 + n),
+                            })
+                        })
+                        .collect(),
+                },
                 Section {
                     title: title("Nouveautés", "New releases"),
                     subtitle: Some(title("Les sorties de la semaine", "Out this week")),

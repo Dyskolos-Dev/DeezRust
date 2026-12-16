@@ -11,6 +11,7 @@ pub enum Route {
     Albums,
     Artists,
     Podcasts,
+    History,
     Downloaded,
     Downloads,
     Settings,
@@ -18,6 +19,11 @@ pub enum Route {
     Artist(Id),
     Playlist(Id),
     Podcast(Id),
+    /// A page of sections of Deezer (a genre, a mood…).
+    Channel {
+        target: String,
+        title: String,
+    },
 }
 
 /// Browser-like history: `back` holds where we came from, `forward` where we went back from.

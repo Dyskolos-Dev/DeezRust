@@ -2,9 +2,10 @@
 use crate::app::{App, Ctx, Element, Message, Panel, Session, MAIN_SCROLL, SEARCH_INPUT};
 use crate::pages;
 use crate::route::Route;
+use crate::ui::dialog::{self, PlaylistMsg};
 use crate::ui::style;
 use crate::ui::theme::{alpha, layout, radius, size, space, BLACK, SEMIBOLD};
-use crate::ui::widgets::buttons::{icon_button_tip, with_tip};
+use crate::ui::widgets::buttons::{icon_button, icon_button_tip, secondary, with_tip};
 use crate::ui::widgets::context_menu::{self, dropdown};
 use crate::ui::widgets::cover::art;
 use crate::ui::widgets::ellipsize;
@@ -20,7 +21,8 @@ use iced::{Alignment, Length, Padding};
 pub fn view(app: &App) -> Element<'_> {
     let cx = app.ctx();
     let body: Element<'_> = match &app.session {
-        Session::Restoring => splash(&cx),
+        Session::Restoring => splash(&cx, None),
+        Session::Unreachable(reason) => splash(&cx, Some((reason, app.restoring))),
         Session::LoggedOut(form) => pages::login::view(&cx, form),
         Session::LoggedIn(_) => logged_in(app, &cx),
     };
@@ -28,19 +30,49 @@ pub fn view(app: &App) -> Element<'_> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::bg(cx.pal));
-    stack![screen, toasts(&cx, &app.toasts)].into()
+    let dialog = app.dialog.as_ref().map(|d| dialog::view(app, &cx, d));
+    stack![screen]
+        .push(dialog)
+        .push(toasts(&cx, &app.toasts))
+        .into()
 }
 
-fn splash<'a>(cx: &Ctx<'a>) -> Element<'a> {
+/// The start screen; `problem` is why the saved session cannot be used yet, and whether it is
+/// being tried again.
+fn splash<'a>(cx: &Ctx<'a>, problem: Option<(&'a String, bool)>) -> Element<'a> {
+    let mut content = column![
+        icon(Icon::AudioLines, 56.0).color(cx.pal.accent),
+        text("DeezRust").size(size::H1).font(BLACK),
+    ]
+    .spacing(space::M)
+    .align_x(Alignment::Center);
+    if let Some((reason, trying)) = problem {
+        content = content
+            .push(text(reason.as_str()).size(size::BODY).color(cx.pal.muted))
+            .push(secondary(
+                cx.pal,
+                Some(Icon::RefreshCw),
+                cx.t("action.retry"),
+                (!trying).then_some(Message::RetrySession),
+            ));
+    }
+    container(content).center(Length::Fill).into()
+}
+
+/// Shown for as long as Deezer cannot be reached.
+fn offline_banner<'a>(cx: &Ctx<'a>) -> Element<'a> {
+    let pal = cx.pal;
     container(
-        column![
-            icon(Icon::AudioLines, 56.0).color(cx.pal.accent),
-            text("DeezRust").size(size::H1).font(BLACK),
+        row![
+            icon(Icon::WifiOff, 16.0).color(pal.danger),
+            text(cx.t("offline.banner")).size(size::SMALL + 0.5),
         ]
-        .spacing(space::M)
-        .align_x(Alignment::Center),
+        .spacing(space::S)
+        .align_y(Alignment::Center),
     )
-    .center(Length::Fill)
+    .center_x(Length::Fill)
+    .padding([space::XS + 2.0, space::L])
+    .style(style::filled(alpha(pal.danger, 0.16), 0.0))
     .into()
 }
 
@@ -60,7 +92,9 @@ fn logged_in<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 .clip(true),
         );
     }
+    let banner = (!app.online).then(|| offline_banner(cx));
     column![
+        banner,
         container(middle.height(Length::Fill)).padding(Padding {
             top: space::S,
             right: space::S,
@@ -200,7 +234,7 @@ fn top_bar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     .spacing(space::S)
     .align_y(Alignment::Center)
     .padding([space::M, space::L]);
-    if !app.scrolled {
+    if app.scroll <= 12.0 {
         return bar.into();
     }
     // Content is passing underneath: hide it, and keep clicks from reaching it.
@@ -305,12 +339,33 @@ fn sidebar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         ),
         nav_entry(
             cx,
+            Icon::History,
+            cx.t("nav.history"),
+            Route::History,
+            current
+        ),
+        nav_entry(
+            cx,
             Icon::HardDriveDownload,
             cx.t("nav.downloaded"),
             Route::Downloaded,
             current
         ),
-        heading(cx, cx.t("nav.your_playlists")),
+        row![
+            container(heading(cx, cx.t("nav.your_playlists"))).width(Length::Fill),
+            with_tip(
+                cx,
+                icon_button(
+                    pal,
+                    Icon::Plus,
+                    14.0,
+                    false,
+                    Some(Message::Playlist(PlaylistMsg::New(Vec::new()))),
+                ),
+                cx.t("playlist.new"),
+            ),
+        ]
+        .align_y(Alignment::End),
     ]
     .spacing(space::XXS);
 

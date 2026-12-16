@@ -31,6 +31,8 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         Route::Albums => library::albums(app, cx),
         Route::Artists => library::artists(app, cx),
         Route::Podcasts => library::podcasts(app, cx),
+        Route::History => library::history(app, cx),
+        Route::Channel { target, title } => home::channel(app, cx, target, title),
         Route::Downloaded => library::downloaded(app, cx),
         Route::Downloads => downloads::view(app, cx),
         Route::Settings => settings::view(app, cx),
