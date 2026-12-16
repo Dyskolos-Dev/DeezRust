@@ -24,10 +24,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Discord application id.
 ///
-/// **TODO (the person, not code):** create an application on <https://discord.com/developers/applications>
-/// (its name is what Discord shows after "Listening to", e.g. "Deezer"), copy its *Application ID*
-/// and put it here. While this is still the placeholder, Rich Presence stays idle and logs a warning.
-pub const DISCORD_APP_ID: &str = "000000000000000000";
+/// The DeezRust application on <https://discord.com/developers/applications>: its name is what
+/// Discord shows after "Listening to". Set back to the "000000000000000000" placeholder, Rich
+/// Presence stays idle and logs a warning.
+pub const DISCORD_APP_ID: &str = "1455219982639173693";
 
 /// Discord accepts about one activity update per 15 seconds.
 pub const MIN_UPDATE_INTERVAL: Duration = Duration::from_secs(15);
