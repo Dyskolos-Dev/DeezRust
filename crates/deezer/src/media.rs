@@ -49,7 +49,12 @@ enum MediaFailure {
     /// The track token expired (code 2001): fetch the track again.
     TokenExpired,
     /// The license token was refused: refresh the session.
-    License(String),
+    License {
+        code: i64,
+        message: String,
+    },
+    /// The account or the track has no rights on the formats asked: try lower ones.
+    NoRights,
     Other(Error),
 }
 
@@ -85,12 +90,16 @@ pub(crate) fn media_request(
     })
 }
 
-fn media_error(code: i64, message: String) -> MediaFailure {
+fn media_error(err: &Value) -> MediaFailure {
+    let code = err.i64_of("code").unwrap_or_default();
+    let message = err.str_of("message").unwrap_or_default();
     match code {
         2001 => MediaFailure::TokenExpired,
-        2002 => MediaFailure::Other(Error::NotAvailable(
-            "no rights on the requested formats for this account".to_owned(),
-        )),
+        // 1002: the license (the offer) does not cover them, 2002: the track does not.
+        1002 | 2002 => MediaFailure::NoRights,
+        _ if message.to_ascii_lowercase().contains("license") => {
+            MediaFailure::License { code, message }
+        }
         _ => MediaFailure::Other(Error::Media { code, message }),
     }
 }
@@ -98,22 +107,14 @@ fn media_error(code: i64, message: String) -> MediaFailure {
 /// Read a `get_url` answer: `{data: [{media: [{format, cipher: {type}, sources: [{url}]}]}]}`.
 fn parse_media_response(v: &Value, track_id: Id) -> std::result::Result<MediaUrl, MediaFailure> {
     if let Some(err) = v.arr_of("errors").first() {
-        let message = err.str_of("message").unwrap_or_default();
-        let code = err.i64_of("code").unwrap_or_default();
-        if message.to_ascii_lowercase().contains("license") {
-            return Err(MediaFailure::License(message));
-        }
-        return Err(media_error(code, message));
+        return Err(media_error(err));
     }
     let entry = v
         .arr_of("data")
         .first()
         .ok_or_else(|| MediaFailure::Other(Error::Decode("get_url without data".to_owned())))?;
     if let Some(err) = entry.arr_of("errors").first() {
-        return Err(media_error(
-            err.i64_of("code").unwrap_or_default(),
-            err.str_of("message").unwrap_or_default(),
-        ));
+        return Err(media_error(err));
     }
     let media = entry.arr_of("media").first().ok_or_else(|| {
         MediaFailure::Other(Error::NotAvailable("no format available".to_owned()))
@@ -148,9 +149,11 @@ impl Session {
         };
         let mut refetched = track.track_token.is_none();
         let mut relicensed = false;
+        // Best format still to try: lowered when Deezer refuses it.
+        let mut best = preferred;
         loop {
             let allowed = self.allowed_qualities();
-            let formats = candidate_formats(&info, preferred, &allowed);
+            let formats = candidate_formats(&info, best, &allowed);
             if formats.is_empty() {
                 return Err(Error::NotAvailable(format!(
                     "no format at or below {preferred:?} for this track and account"
@@ -187,7 +190,18 @@ impl Session {
                     refetched = true;
                     info = self.track(track.id).await?;
                 }
-                Err(MediaFailure::License(message)) if !relicensed => {
+                Err(MediaFailure::NoRights) => match formats.get(1) {
+                    Some(lower) => {
+                        tracing::debug!(refused = ?formats[0], "no rights, trying lower qualities");
+                        best = *lower;
+                    }
+                    None => {
+                        return Err(Error::NotAvailable(
+                            "no rights on this track for this account".to_owned(),
+                        ))
+                    }
+                },
+                Err(MediaFailure::License { message, .. }) if !relicensed => {
                     tracing::debug!(%message, "license token refused, refreshing the session");
                     relicensed = true;
                     self.refresh().await?;
@@ -198,8 +212,8 @@ impl Session {
                         message: "track token expired".to_owned(),
                     })
                 }
-                Err(MediaFailure::License(message)) => {
-                    return Err(Error::Media { code: 0, message })
+                Err(MediaFailure::License { code, message }) => {
+                    return Err(Error::Media { code, message })
                 }
                 Err(MediaFailure::Other(e)) => return Err(e),
             }
@@ -374,11 +388,15 @@ mod tests {
         ));
         assert!(matches!(
             parse_media_response(&v["no_rights"], 1),
-            Err(MediaFailure::Other(Error::NotAvailable(_)))
+            Err(MediaFailure::NoRights)
+        ));
+        assert!(matches!(
+            parse_media_response(&v["offer"], 1),
+            Err(MediaFailure::NoRights)
         ));
         assert!(matches!(
             parse_media_response(&v["license"], 1),
-            Err(MediaFailure::License(_))
+            Err(MediaFailure::License { code: 1000, .. })
         ));
         assert!(matches!(
             parse_media_response(&v["empty_media"], 1),

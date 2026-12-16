@@ -56,6 +56,34 @@ fn playlist_status(public: bool) -> u8 {
     }
 }
 
+/// `playlist.update` parameters. The gateway takes the three fields together: those `edit`
+/// leaves out are sent as they are now (`current` is the playlist's `DATA`), so that renaming a
+/// private playlist can neither publish it nor drop its description.
+fn update_params(id: Id, edit: &PlaylistEdit, current: &Value) -> Result<Value> {
+    let title = edit
+        .title
+        .clone()
+        .or_else(|| current.str_of("TITLE"))
+        .ok_or_else(|| Error::Decode("playlist without TITLE".to_owned()))?;
+    let description = edit
+        .description
+        .clone()
+        .or_else(|| current.str_of("DESCRIPTION"))
+        .unwrap_or_default();
+    let status = match edit.public {
+        Some(public) => u64::from(playlist_status(public)),
+        None => current
+            .u64_of("STATUS")
+            .ok_or_else(|| Error::Decode("playlist without STATUS".to_owned()))?,
+    };
+    Ok(json!({
+        "PLAYLIST_ID": id,
+        "title": title,
+        "description": description,
+        "status": status,
+    }))
+}
+
 /// `[[id, 0], …]`, the gateway's song list form.
 fn song_pairs(ids: &[Id]) -> Value {
     Value::Array(ids.iter().map(|id| json!([id, 0])).collect())
@@ -183,16 +211,17 @@ impl Session {
     /// Tell Deezer a track was played, so the history and Flow learn from it. Call it once the
     /// track has played for a while (Deezer counts a stream after 30 s).
     pub async fn log_listen(&self, track: &Track, quality: AudioQuality) -> Result<()> {
-        let now_ms = SystemTime::now()
+        // In seconds, like every other timestamp of the gateway.
+        let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
+            .map(|d| d.as_secs())
             .unwrap_or_default();
         self.gw(
             "log.listen",
             json!({
                 "params": {
-                    "timestamp": now_ms,
-                    "ts_listen": now_ms,
+                    "timestamp": now,
+                    "ts_listen": now,
                     "type": 1,
                     "stat": { "seek": 0, "pause": 0, "sync": 1 },
                     "media": {
@@ -233,33 +262,24 @@ impl Session {
             .ok_or_else(|| Error::Decode("playlist.create did not return an id".to_owned()))
     }
 
-    /// Change a playlist's title, description or visibility.
+    /// Change a playlist's title, description or visibility; the rest is kept.
     pub async fn update_playlist(&self, id: Id, edit: &PlaylistEdit) -> Result<()> {
-        let mut params = json!({ "PLAYLIST_ID": id });
-        let needs_current = edit.title.is_none();
-        if needs_current {
-            // The gateway wants a title on every update.
-            params["title"] = json!(self.playlist_title(id).await?);
-        }
-        if let Some(title) = &edit.title {
-            params["title"] = json!(title);
-        }
-        if let Some(description) = &edit.description {
-            params["description"] = json!(description);
-        }
-        if let Some(public) = edit.public {
-            params["status"] = json!(playlist_status(public));
-        }
-        self.gw("playlist.update", params).await.map(drop)
-    }
-
-    async fn playlist_title(&self, id: Id) -> Result<String> {
-        let results = self
-            .gw("playlist.getData", json!({ "PLAYLIST_ID": id }))
+        let current = self
+            .gw(
+                "deezer.pagePlaylist",
+                json!({
+                    "PLAYLIST_ID": id,
+                    "lang": self.language(),
+                    "nb": 1,
+                    "start": 0,
+                    "header": true,
+                }),
+            )
             .await?;
-        results
-            .str_of("TITLE")
-            .ok_or_else(|| Error::Decode("playlist.getData without TITLE".to_owned()))
+        let current = current.field("DATA").ok_or(Error::NotFound)?;
+        self.gw("playlist.update", update_params(id, edit, current)?)
+            .await
+            .map(drop)
     }
 
     pub async fn rename_playlist(&self, id: Id, title: &str) -> Result<()> {
@@ -319,6 +339,31 @@ mod tests {
         assert_eq!(song_pairs(&[1, 2]), json!([[1, 0], [2, 0]]));
         assert_eq!(playlist_status(true), 0);
         assert_eq!(playlist_status(false), 1);
+    }
+
+    #[test]
+    fn partial_updates_keep_the_rest() {
+        let current = json!({"TITLE": "Old", "DESCRIPTION": "About", "STATUS": "1"});
+        let rename = PlaylistEdit {
+            title: Some("New".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update_params(5, &rename, &current).unwrap(),
+            json!({"PLAYLIST_ID": 5, "title": "New", "description": "About", "status": 1}),
+            "still private"
+        );
+        let publish = PlaylistEdit {
+            public: Some(true),
+            description: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(
+            update_params(5, &publish, &current).unwrap(),
+            json!({"PLAYLIST_ID": 5, "title": "Old", "description": "", "status": 0})
+        );
+        // Never guess the visibility.
+        assert!(update_params(5, &rename, &json!({"TITLE": "Old"})).is_err());
     }
 
     #[test]

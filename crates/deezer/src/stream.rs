@@ -266,7 +266,8 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    /// Decrypted bytes by file offset; keys are chunk-aligned.
+    /// Decrypted bytes by file offset; they never overlap. Bounds are chunk-aligned for
+    /// encrypted files (but for the end of the file), anywhere for plain ones.
     segments: BTreeMap<u64, Vec<u8>>,
     /// Key of the segment the download task appends to.
     active: Option<u64>,
@@ -303,8 +304,16 @@ impl State {
         self.len.is_some_and(|len| pos >= len)
     }
 
-    /// Append decrypted bytes to the active segment.
+    /// Append decrypted bytes to the active segment, up to the start of the next one (what
+    /// follows is cached already, so [`State::merge_following`] can join them). Empties `out`.
     fn append(&mut self, out: &mut Vec<u8>) {
+        if let Some((&next, _)) = self.segments.range(self.fetch_pos..).find(|(&start, _)| {
+            // The active segment itself starts at `fetch_pos` while it is empty.
+            Some(start) != self.active
+        }) {
+            let gap = usize::try_from(next - self.fetch_pos).unwrap_or(usize::MAX);
+            out.truncate(gap);
+        }
         if out.is_empty() {
             return;
         }
@@ -562,7 +571,7 @@ async fn pump(
                     decryptor.finish(&mut out);
                     st.append(&mut out);
                     if st.len.is_none() {
-                        st.len = Some(st.fetch_pos);
+                        st.len = Some(received);
                     }
                     st.leave();
                     drop(st);
@@ -1222,5 +1231,85 @@ mod tests {
         st.active = Some(20_480);
         st.leave();
         assert!(!st.segments.contains_key(&20_480));
+    }
+
+    #[test]
+    fn append_stops_at_the_next_segment() {
+        // A network piece rarely ends where the next cached segment starts.
+        let mut st = State::default();
+        st.segments.insert(0, vec![0; 2048]);
+        st.segments.insert(6144, vec![2; 4096]);
+        st.active = Some(0);
+        st.fetch_pos = 2048;
+        let mut out = vec![1; 16_384];
+        st.append(&mut out);
+        assert_eq!(st.fetch_pos, 6144);
+        assert!(st.merge_following());
+        assert_eq!(st.fetch_pos, 10_240);
+        assert_eq!(st.ranges(), vec![0..10_240]);
+        assert_eq!(st.segments.len(), 1);
+        assert_eq!(st.covering(6143).unwrap().1[6143], 1);
+        assert_eq!(st.covering(6144).unwrap().1[6144], 2);
+        // A new, still empty active segment does not stop itself.
+        st.segments.insert(20_480, Vec::new());
+        st.active = Some(20_480);
+        st.fetch_pos = 20_480;
+        st.append(&mut vec![3; 2048]);
+        assert_eq!(st.ranges(), vec![0..10_240, 20_480..22_528]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seeking_back_and_forth_joins_the_segments() {
+        let p = plain(600_000);
+        let mut src = MemSource::new(encrypted(&p));
+        src.piece = 16_384;
+        let s = open(src, true).await;
+        let p2 = p.clone();
+        blocking(move || {
+            let mut s = s;
+            for &pos in &[500_000u64, 301_000, 100_000, 0] {
+                s.seek(SeekFrom::Start(pos)).unwrap();
+                assert_eq!(
+                    read_n(&mut s, 5_000),
+                    p2[pos as usize..pos as usize + 5_000]
+                );
+            }
+            let mut all = p2[..5_000].to_vec();
+            s.read_to_end(&mut all).unwrap();
+            assert_eq!(all, p2);
+            let st = lock(&s.shared);
+            let mut end = 0;
+            for (&start, data) in &st.segments {
+                assert!(start >= end, "segments overlap at {start}");
+                end = start + data.len() as u64;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plain_stream_resumes_at_any_offset() {
+        // Pieces of 1000 bytes: the resumed request does not start on a chunk boundary.
+        let p = plain(250_000);
+        let src = MemSource::new(p.clone());
+        *src.fail_at.lock().unwrap() = Some(101_000);
+        let starts = src.starts.clone();
+        let s = open(src, false).await;
+        let all = blocking(move || {
+            let mut s = s;
+            let mut all = Vec::new();
+            s.read_to_end(&mut all).unwrap();
+            all
+        })
+        .await;
+        assert_eq!(all, p);
+        assert_eq!(*starts.lock().unwrap(), [0, 101_000]);
+    }
+
+    #[test]
+    fn stream_fits_the_player() {
+        // dz-player wants `Read + Seek + Send + Sync`.
+        fn check<T: Read + Seek + Send + Sync + 'static>() {}
+        check::<TrackStream>();
     }
 }

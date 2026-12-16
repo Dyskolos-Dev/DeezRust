@@ -20,27 +20,39 @@ pub struct Page<T> {
     pub start: u32,
     /// Total number of items, when Deezer says.
     pub total: Option<u32>,
+    next: Option<u32>,
 }
 
 impl<T> Page<T> {
-    fn new(items: Vec<T>, start: u32, total: Option<u32>) -> Self {
+    /// `items` are those mapped from `list`, the gateway's `{data, total, next?}` block.
+    fn new(items: Vec<T>, start: u32, list: &Value) -> Self {
+        let (data, total) = gw::list(list);
         Page {
             items,
             start,
             total,
+            next: next_offset(start, data.len() as u32, list.u32_of("next"), total),
         }
     }
 
-    /// Offset of the next page, `None` at the end.
+    /// Offset of the next page, `None` at the end. Use it rather than `start + items.len()`:
+    /// entries that cannot be shown (an episode in a playlist…) count in Deezer's offsets but
+    /// are not in `items`, which can even be empty in the middle of a list.
     pub fn next_start(&self) -> Option<u32> {
-        if self.items.is_empty() {
-            return None;
-        }
-        let next = self.start + self.items.len() as u32;
-        match self.total {
-            Some(total) if next >= total => None,
-            _ => Some(next),
-        }
+        self.next
+    }
+}
+
+/// Where the page after `raw` entries from `start` begins. Deezer's own `next` wins when it is
+/// further: it also counts the entries the gateway filtered out.
+fn next_offset(start: u32, raw: u32, next: Option<u32>, total: Option<u32>) -> Option<u32> {
+    if raw == 0 {
+        return None;
+    }
+    let next = start.saturating_add(raw).max(next.unwrap_or(0));
+    match total {
+        Some(total) if next >= total => None,
+        _ => Some(next),
     }
 }
 
@@ -68,6 +80,10 @@ impl SearchKind {
 
 /// Batch size for `song.getListData`.
 const LIST_BATCH: usize = 200;
+/// `ROLE_ID` of an album's main artist (others: featured, remixer…).
+const MAIN_ARTIST_ROLE: u32 = 0;
+/// The page of Deezer's new releases.
+const NEW_RELEASES_PAGE: &str = "channels/new";
 
 impl Session {
     // ---- pages ----
@@ -149,40 +165,36 @@ impl Session {
         kind: SearchKind,
         start: u32,
         limit: u32,
-    ) -> Result<(Vec<Value>, Option<u32>)> {
-        let results = self
-            .gw(
-                "search.music",
-                json!({
-                    "query": query,
-                    "filter": "ALL",
-                    "output": kind.output(),
-                    "start": start,
-                    "nb": limit,
-                }),
-            )
-            .await?;
-        let (data, total) = gw::list(&results);
-        Ok((data.to_vec(), total))
+    ) -> Result<Value> {
+        self.gw(
+            "search.music",
+            json!({
+                "query": query,
+                "filter": "ALL",
+                "output": kind.output(),
+                "start": start,
+                "nb": limit,
+            }),
+        )
+        .await
     }
 
     pub async fn search_tracks(&self, query: &str, start: u32, limit: u32) -> Result<Page<Track>> {
-        let (data, total) = self
+        let results = self
             .search_page(query, SearchKind::Track, start, limit)
             .await?;
-        let mut items = gw::tracks(&data);
-        self.fit_tracks(&mut items);
-        Ok(Page::new(items, start, total))
+        let items = self.track_list(&results)?;
+        Ok(Page::new(items, start, &results))
     }
 
     pub async fn search_albums(&self, query: &str, start: u32, limit: u32) -> Result<Page<Album>> {
-        let (data, total) = self
+        let results = self
             .search_page(query, SearchKind::Album, start, limit)
             .await?;
         Ok(Page::new(
-            data.iter().filter_map(gw::album).collect(),
+            gw::map_list(&results, gw::album),
             start,
-            total,
+            &results,
         ))
     }
 
@@ -192,13 +204,13 @@ impl Session {
         start: u32,
         limit: u32,
     ) -> Result<Page<Artist>> {
-        let (data, total) = self
+        let results = self
             .search_page(query, SearchKind::Artist, start, limit)
             .await?;
         Ok(Page::new(
-            data.iter().filter_map(gw::artist).collect(),
+            gw::map_list(&results, gw::artist),
             start,
-            total,
+            &results,
         ))
     }
 
@@ -208,12 +220,12 @@ impl Session {
         start: u32,
         limit: u32,
     ) -> Result<Page<Playlist>> {
-        let (data, total) = self
+        let results = self
             .search_page(query, SearchKind::Playlist, start, limit)
             .await?;
-        let mut items: Vec<Playlist> = data.iter().filter_map(gw::playlist).collect();
+        let mut items = gw::map_list(&results, gw::playlist);
         items.iter_mut().for_each(|p| self.fit_playlist(p));
-        Ok(Page::new(items, start, total))
+        Ok(Page::new(items, start, &results))
     }
 
     pub async fn search_podcasts(
@@ -222,13 +234,13 @@ impl Session {
         start: u32,
         limit: u32,
     ) -> Result<Page<Podcast>> {
-        let (data, total) = self
+        let results = self
             .search_page(query, SearchKind::Podcast, start, limit)
             .await?;
         Ok(Page::new(
-            data.iter().filter_map(gw::podcast).collect(),
+            gw::map_list(&results, gw::podcast),
             start,
-            total,
+            &results,
         ))
     }
 
@@ -289,12 +301,11 @@ impl Session {
         let results = self
             .gw("artist.getTopTrack", json!({ "ART_ID": id, "nb": limit }))
             .await?;
-        let mut t = gw::tracks(gw::list(&results).0);
-        self.fit_tracks(&mut t);
-        Ok(t)
+        self.track_list(&results)
     }
 
-    /// The artist's releases (albums, singles, EPs, compilations), newest first.
+    /// The artist's own releases (albums, singles, EPs, compilations), as Deezer orders them.
+    /// Compilations, covers and other artists' releases they appear on are left out.
     pub async fn artist_discography(&self, id: Id, start: u32, limit: u32) -> Result<Page<Album>> {
         let results = self
             .gw(
@@ -302,17 +313,17 @@ impl Session {
                 json!({
                     "ART_ID": id,
                     "discography_mode": "all",
+                    "filter_role_id": [MAIN_ARTIST_ROLE],
                     "nb": limit,
                     "nb_songs": 0,
                     "start": start,
                 }),
             )
             .await?;
-        let (data, total) = gw::list(&results);
         Ok(Page::new(
-            data.iter().filter_map(gw::album).collect(),
+            gw::map_list(&results, gw::album),
             start,
-            total,
+            &results,
         ))
     }
 
@@ -331,6 +342,11 @@ impl Session {
 
     /// A playlist with its first 100 tracks; get the rest with [`Session::playlist_tracks`].
     pub async fn playlist(&self, id: Id) -> Result<Playlist> {
+        Ok(self.playlist_head(id).await?.0)
+    }
+
+    /// The playlist with its first tracks, and where the next ones start.
+    async fn playlist_head(&self, id: Id) -> Result<(Playlist, Option<u32>)> {
         let results = self
             .gw(
                 "deezer.pagePlaylist",
@@ -344,47 +360,32 @@ impl Session {
                 }),
             )
             .await?;
-        let (mut p, _) = gw::playlist_page(&results).ok_or(Error::NotFound)?;
+        let mut p = gw::playlist_page(&results).ok_or(Error::NotFound)?;
         self.fit_playlist(&mut p);
-        Ok(p)
+        let songs = results.field("SONGS").unwrap_or(&Value::Null);
+        let next = Page::<Track>::new(Vec::new(), 0, songs).next_start();
+        Ok((p, next))
     }
 
     /// A page of a playlist's tracks.
     pub async fn playlist_tracks(&self, id: Id, start: u32, limit: u32) -> Result<Page<Track>> {
-        let (items, _, total) = self.playlist_songs(id, start, limit).await?;
-        Ok(Page::new(items, start, total))
-    }
-
-    /// Tracks, number of raw entries (episodes included) and total, from `start`.
-    async fn playlist_songs(
-        &self,
-        id: Id,
-        start: u32,
-        limit: u32,
-    ) -> Result<(Vec<Track>, u32, Option<u32>)> {
         let results = self
             .gw(
                 "playlist.getSongs",
                 json!({ "PLAYLIST_ID": id, "start": start, "nb": limit }),
             )
             .await?;
-        let (data, total) = gw::list(&results);
-        let mut items = gw::tracks(data);
-        self.fit_tracks(&mut items);
-        Ok((items, data.len() as u32, total))
+        let items = self.track_list(&results)?;
+        Ok(Page::new(items, start, &results))
     }
 
     /// A playlist with every track (one more request per 500 tracks after the first 100).
     pub async fn playlist_full(&self, id: Id) -> Result<Playlist> {
-        let mut p = self.playlist(id).await?;
-        let mut start = 100;
-        while start < p.track_count {
-            let (items, raw, _) = self.playlist_songs(id, start, 500).await?;
-            if raw == 0 {
-                break;
-            }
-            p.tracks.extend(items);
-            start += raw;
+        let (mut p, mut next) = self.playlist_head(id).await?;
+        while let Some(start) = next {
+            let page = self.playlist_tracks(id, start, 500).await?;
+            next = page.next_start();
+            p.tracks.extend(page.items);
         }
         Ok(p)
     }
@@ -393,30 +394,33 @@ impl Session {
 
     /// A podcast with its latest 50 episodes; more with [`Session::podcast_episodes`].
     pub async fn podcast(&self, id: Id) -> Result<Podcast> {
-        let (p, _) = self.show_page(id, 0, 50).await?;
-        Ok(p)
+        let results = self.show_page(id, 0, 50).await?;
+        gw::show_page(&results).ok_or(Error::NotFound)
     }
 
     pub async fn podcast_episodes(&self, id: Id, start: u32, limit: u32) -> Result<Page<Episode>> {
-        let (p, total) = self.show_page(id, start, limit).await?;
-        Ok(Page::new(p.episodes, start, total))
+        let results = self.show_page(id, start, limit).await?;
+        let episodes = results.field("EPISODES").unwrap_or(&Value::Null);
+        Ok(Page::new(
+            gw::map_list(episodes, gw::episode),
+            start,
+            episodes,
+        ))
     }
 
-    async fn show_page(&self, id: Id, start: u32, limit: u32) -> Result<(Podcast, Option<u32>)> {
-        let results = self
-            .gw(
-                "deezer.pageShow",
-                json!({
-                    "SHOW_ID": id,
-                    "country": self.country().unwrap_or_default(),
-                    "lang": self.language(),
-                    "nb": limit,
-                    "start": start,
-                    "user_id": self.user_id(),
-                }),
-            )
-            .await?;
-        gw::show_page(&results).ok_or(Error::NotFound)
+    async fn show_page(&self, id: Id, start: u32, limit: u32) -> Result<Value> {
+        self.gw(
+            "deezer.pageShow",
+            json!({
+                "SHOW_ID": id,
+                "country": self.country().unwrap_or_default(),
+                "lang": self.language(),
+                "nb": limit,
+                "start": start,
+                "user_id": self.user_id(),
+            }),
+        )
+        .await
     }
 
     // ---- mixes ----
@@ -509,8 +513,8 @@ impl Session {
         self.tracks(&ids).await
     }
 
-    /// Recommendations built from the account: Flow, mixes of the favourite artists, and new
-    /// releases picked by Deezer's editors.
+    /// Recommendations built from the account: Flow, mixes of the favourite artists, and the new
+    /// releases Deezer shows this account.
     pub async fn recommendations(&self) -> Result<Vec<Section>> {
         let mut sections = vec![Section {
             title: "Flow".to_owned(),
@@ -535,17 +539,9 @@ impl Session {
             Err(e) if e.is_auth() => return Err(e),
             Err(e) => tracing::debug!(error = %e, "no favourite artists for recommendations"),
         }
-        match self
-            .api("editorial/0/releases", &[("limit", "25".to_owned())])
-            .await
-        {
-            Ok(v) => {
-                let items: Vec<Item> = api::list(&v)
-                    .0
-                    .iter()
-                    .filter_map(api::album)
-                    .map(Item::Album)
-                    .collect();
+        match self.page(NEW_RELEASES_PAGE).await {
+            Ok(page) => {
+                let items = albums_of(page, 25);
                 if !items.is_empty() {
                     sections.push(Section {
                         title: "New releases".to_owned(),
@@ -554,10 +550,22 @@ impl Session {
                     });
                 }
             }
-            Err(e) => tracing::debug!(error = %e, "no editorial releases"),
+            Err(e) if e.is_auth() => return Err(e),
+            Err(e) => tracing::debug!(error = %e, "no new releases page"),
         }
         Ok(sections)
     }
+}
+
+/// The first `max` distinct albums of a page.
+fn albums_of(sections: Vec<Section>, max: usize) -> Vec<Item> {
+    let mut seen = std::collections::HashSet::new();
+    sections
+        .into_iter()
+        .flat_map(|s| s.items)
+        .filter(|item| matches!(item, Item::Album(a) if seen.insert(a.id)))
+        .take(max)
+        .collect()
 }
 
 #[cfg(test)]
@@ -566,14 +574,51 @@ mod tests {
 
     #[test]
     fn page_next_start() {
-        let p = Page::new(vec![1, 2, 3], 0, Some(5));
-        assert_eq!(p.next_start(), Some(3));
-        let p = Page::new(vec![4, 5], 3, Some(5));
-        assert_eq!(p.next_start(), None);
-        let p = Page::new(vec![1], 10, None);
-        assert_eq!(p.next_start(), Some(11));
-        let p: Page<u8> = Page::new(vec![], 10, None);
-        assert_eq!(p.next_start(), None);
+        let next = |start, list: Value| Page::<u8>::new(vec![], start, &list).next_start();
+        assert_eq!(next(0, json!({"data": [1, 2, 3], "total": 5})), Some(3));
+        assert_eq!(next(3, json!({"data": [4, 5], "total": 5})), None);
+        assert_eq!(next(10, json!({"data": [1]})), Some(11));
+        assert_eq!(next(10, json!({"data": [], "total": 50})), None);
+        assert_eq!(next(0, Value::Null), None);
+        // The gateway filtered an entry out of the page: its `next` counts it.
+        assert_eq!(
+            next(0, json!({"data": [1, 2], "total": 9, "next": 3})),
+            Some(3)
+        );
+        assert_eq!(next(0, json!({"data": [1], "total": 1, "next": 20})), None);
+    }
+
+    #[test]
+    fn skipped_entries_count_in_the_next_offset() {
+        // The fixture's three entries hold an episode, which is not a track.
+        let v = crate::map::fixture("gw_page_playlist.json");
+        let songs = &v["results"]["SONGS"];
+        let raw = songs["data"].as_array().unwrap().len() as u32;
+        let page = Page::new(gw::map_list(songs, gw::track), 0, songs);
+        assert!((page.items.len() as u32) < raw);
+        assert_eq!(page.next_start(), Some(raw));
+    }
+
+    #[test]
+    fn albums_of_a_page_are_distinct() {
+        let album = |id| {
+            Item::Album(Album {
+                id,
+                ..Default::default()
+            })
+        };
+        let section = |items| Section {
+            items,
+            ..Default::default()
+        };
+        let got = albums_of(
+            vec![
+                section(vec![Item::Mix(flow_mix()), album(1)]),
+                section(vec![album(2), album(1), album(3)]),
+            ],
+            2,
+        );
+        assert_eq!(got, [album(1), album(2)]);
     }
 
     #[test]

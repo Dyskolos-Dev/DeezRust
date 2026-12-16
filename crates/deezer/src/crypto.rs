@@ -145,11 +145,12 @@ pub struct StripeDecryptor {
 }
 
 impl StripeDecryptor {
-    /// `start` is the file offset of the first byte that will be pushed; it must be chunk-aligned.
-    /// With `cipher: None` the bytes pass through (plain streams, e.g. podcast episodes).
+    /// `start` is the file offset of the first byte that will be pushed; it must be chunk-aligned
+    /// when there is a cipher. With `cipher: None` the bytes pass through (plain streams, e.g.
+    /// podcast episodes), from any offset.
     pub fn new(cipher: Option<StripeCipher>, start: u64) -> Self {
         debug_assert!(
-            start.is_multiple_of(CHUNK_SIZE as u64),
+            cipher.is_none() || start.is_multiple_of(CHUNK_SIZE as u64),
             "start must be chunk-aligned"
         );
         StripeDecryptor {

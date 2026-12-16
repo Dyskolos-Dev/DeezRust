@@ -8,7 +8,7 @@
       "NB_FAN": 4500000,
       "__TYPE__": "artist"
     },
-    "BIO": {"BIO": "French electronic duo.", "RESUME": "Duo.", "SOURCE": "Deezer"},
+    "BIO": {"BIO": "<p>French electronic duo.</p><p>Thomas &amp; Guy-Manuel.</p>", "RESUME": "Duo.", "SOURCE": "Deezer"},
     "TOP": {
       "data": [
         {

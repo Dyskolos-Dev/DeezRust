@@ -6,7 +6,7 @@ use dz_core::{
 };
 use serde_json::Value;
 
-use super::{picture, picture_from_url};
+use super::{picture, picture_from_url, plain_text};
 use crate::json::JsonExt;
 
 /// `md5_image` with a known kind, else the md5 found in one of the CDN URL fields.
@@ -198,7 +198,7 @@ pub(crate) fn podcast(v: &Value) -> Option<Podcast> {
     Some(Podcast {
         id: v.u64_of("id").filter(|id| *id != 0)?,
         title: v.str_of("title").unwrap_or_default(),
-        description: v.str_of("description"),
+        description: v.str_of("description").and_then(|d| plain_text(&d)),
         picture: picture_url_only(v, "talk"),
         episodes: Vec::new(),
     })
@@ -208,7 +208,7 @@ pub(crate) fn episode(v: &Value) -> Option<Episode> {
     Some(Episode {
         id: v.u64_of("id").filter(|id| *id != 0)?,
         title: v.str_of("title").unwrap_or_default(),
-        description: v.str_of("description"),
+        description: v.str_of("description").and_then(|d| plain_text(&d)),
         podcast_id: v
             .at(&["podcast", "id"])
             .and_then(crate::json::as_u64)

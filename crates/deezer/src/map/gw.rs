@@ -6,7 +6,7 @@ use dz_core::{
 };
 use serde_json::Value;
 
-use super::{picture, release_type};
+use super::{picture, plain_text, release_type};
 use crate::json::JsonExt;
 use crate::mix::MixKind;
 
@@ -74,6 +74,11 @@ pub(crate) fn list(results: &Value) -> (&[Value], Option<u32>) {
             (data, results.u32_of("total"))
         }
     }
+}
+
+/// The entries of a `{data, total}` block that `map` understands.
+pub(crate) fn map_list<T>(results: &Value, map: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+    list(results).0.iter().filter_map(map).collect()
 }
 
 /// The objects of a `{data, total}` block at `key`.
@@ -253,7 +258,8 @@ pub(crate) fn artist_page(results: &Value) -> Option<Artist> {
         .collect();
     a.bio = results
         .field("BIO")
-        .and_then(|b| b.str_of("BIO").or_else(|| b.str_of("RESUME")));
+        .and_then(|b| b.str_of("BIO").or_else(|| b.str_of("RESUME")))
+        .and_then(|html| plain_text(&html));
     Some(a)
 }
 
@@ -266,6 +272,7 @@ pub(crate) fn playlist(v: &Value) -> Option<Playlist> {
             name: v.str_of("PARENT_USERNAME").unwrap_or_default(),
             picture: picture(v.str_of("PARENT_USER_PICTURE"), "user"),
         });
+    // 0: public, 1: private, 2: collaborative (visible to everyone, search lists them).
     let status = v.u64_of("STATUS").unwrap_or(0);
     Some(Playlist {
         id: v.u64_of("PLAYLIST_ID").filter(|id| *id != 0)?,
@@ -279,29 +286,29 @@ pub(crate) fn playlist(v: &Value) -> Option<Playlist> {
         creator,
         track_count: v.u32_of("NB_SONG").unwrap_or_default(),
         duration_secs: v.u32_of("DURATION").unwrap_or_default(),
-        is_public: status == 0,
+        is_public: status != 1,
         is_collaborative: status == 2 || v.bool_of("COLLABORATIVE").unwrap_or(false),
         is_loved_tracks: v.bool_of("IS_LOVED_TRACK").unwrap_or(false),
         tracks: Vec::new(),
     })
 }
 
-/// `deezer.pagePlaylist` results, with the total number of songs.
-pub(crate) fn playlist_page(results: &Value) -> Option<(Playlist, Option<u32>)> {
+/// `deezer.pagePlaylist` results.
+pub(crate) fn playlist_page(results: &Value) -> Option<Playlist> {
     let mut p = playlist(results.field("DATA")?)?;
     let (songs, total) = block(results, "SONGS");
     p.tracks = tracks(songs);
     if let Some(total) = total {
         p.track_count = p.track_count.max(total);
     }
-    Some((p, total))
+    Some(p)
 }
 
 pub(crate) fn podcast(v: &Value) -> Option<Podcast> {
     Some(Podcast {
         id: v.u64_of("SHOW_ID").filter(|id| *id != 0)?,
         title: v.str_of("SHOW_NAME").unwrap_or_default(),
-        description: v.str_of("SHOW_DESCRIPTION"),
+        description: v.str_of("SHOW_DESCRIPTION").and_then(|d| plain_text(&d)),
         picture: picture(v.str_of("SHOW_ART_MD5"), "talk"),
         episodes: Vec::new(),
     })
@@ -311,7 +318,7 @@ pub(crate) fn episode(v: &Value) -> Option<Episode> {
     Some(Episode {
         id: v.u64_of("EPISODE_ID").filter(|id| *id != 0)?,
         title: v.str_of("EPISODE_TITLE").unwrap_or_default(),
-        description: v.str_of("EPISODE_DESCRIPTION"),
+        description: v.str_of("EPISODE_DESCRIPTION").and_then(|d| plain_text(&d)),
         podcast_id: v.u64_of("SHOW_ID").unwrap_or_default(),
         picture: picture(
             v.str_of("EPISODE_IMAGE_MD5")
@@ -326,12 +333,15 @@ pub(crate) fn episode(v: &Value) -> Option<Episode> {
     })
 }
 
-/// `deezer.pageShow` results, with the total number of episodes.
-pub(crate) fn show_page(results: &Value) -> Option<(Podcast, Option<u32>)> {
+/// `deezer.pageShow` results.
+pub(crate) fn show_page(results: &Value) -> Option<Podcast> {
     let mut p = podcast(results.field("DATA")?)?;
-    let (episodes, total) = block(results, "EPISODES");
-    p.episodes = episodes.iter().filter_map(episode).collect();
-    Some((p, total))
+    p.episodes = block(results, "EPISODES")
+        .0
+        .iter()
+        .filter_map(episode)
+        .collect();
+    Some(p)
 }
 
 /// Any object carrying a `__TYPE__`.
@@ -488,20 +498,23 @@ mod tests {
         assert_eq!(a.albums[1].record_type.as_deref(), Some("single"));
         assert_eq!(a.related.len(), 2);
         assert_eq!(a.related[0].name, "Justice");
-        assert_eq!(a.bio.as_deref(), Some("French electronic duo."));
+        assert_eq!(
+            a.bio.as_deref(),
+            Some("French electronic duo.\n\nThomas & Guy-Manuel."),
+            "HTML made plain"
+        );
     }
 
     #[test]
     fn playlist_page_maps_playlist_and_songs() {
         let v = fixture("gw_page_playlist.json");
-        let (p, total) = playlist_page(&v["results"]).unwrap();
+        let p = playlist_page(&v["results"]).unwrap();
         assert_eq!(p.id, 1_479_458_365);
         assert_eq!(p.title, "Electro Classics");
         assert_eq!(p.description.as_deref(), Some("The essentials."));
         assert_eq!(p.picture.kind, "playlist");
         assert_eq!(p.creator.as_ref().unwrap().name, "Deezer Electro");
         assert_eq!(p.track_count, 120);
-        assert_eq!(total, Some(120));
         assert_eq!(p.duration_secs, 28_800);
         assert!(p.is_public);
         assert!(!p.is_collaborative);
@@ -511,11 +524,10 @@ mod tests {
     #[test]
     fn show_page_maps_podcast_and_episodes() {
         let v = fixture("gw_page_show.json");
-        let (p, total) = show_page(&v["results"]).unwrap();
+        let p = show_page(&v["results"]).unwrap();
         assert_eq!(p.id, 1_234);
         assert_eq!(p.title, "Tech Talk");
         assert_eq!(p.picture.kind, "talk");
-        assert_eq!(total, Some(57));
         assert_eq!(p.episodes.len(), 2);
         let e = &p.episodes[0];
         assert_eq!(e.id, 5_001);
@@ -541,7 +553,11 @@ mod tests {
         assert_eq!(s.tracks.len(), 2);
         assert_eq!(s.albums.len(), 1);
         assert_eq!(s.artists.len(), 1);
-        assert_eq!(s.playlists.len(), 1);
+        assert_eq!(s.playlists.len(), 2);
+        let user_made = &s.playlists[1];
+        assert_eq!(user_made.picture.kind, "cover");
+        assert_eq!(user_made.picture.md5.len(), 4 * 32 + 3, "a mosaic");
+        assert!(user_made.is_collaborative && user_made.is_public);
         assert_eq!(s.podcasts.len(), 1);
     }
 

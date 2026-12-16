@@ -41,19 +41,24 @@ pub(crate) struct Jwt {
 }
 
 impl Session {
-    /// The lyrics of a track; `Ok(None)` when Deezer has none.
+    /// The lyrics of a track; `Ok(None)` when Deezer has none, [`Error::NotAvailable`] when the
+    /// account's offer does not include them.
     pub async fn lyrics(&self, track_id: Id) -> Result<Option<Lyrics>> {
         match self.pipe_lyrics(track_id).await {
             Ok(found) => Ok(found),
-            Err(e) => {
-                tracing::debug!(error = %e, "pipe lyrics failed, trying song.getLyrics");
-                match self
+            Err(pipe) => {
+                tracing::debug!(error = %pipe, "pipe lyrics failed, trying song.getLyrics");
+                let found = match self
                     .gw("song.getLyrics", json!({ "SNG_ID": track_id }))
                     .await
                 {
-                    Ok(results) => Ok(lyrics_from_gw(&results)),
-                    Err(Error::NotFound) => Ok(None),
-                    Err(e) => Err(e),
+                    Ok(results) => lyrics_from_gw(&results),
+                    Err(Error::NotFound) => None,
+                    Err(e) => return Err(e),
+                };
+                match (found, pipe) {
+                    (None, e @ Error::NotAvailable(_)) => Err(e),
+                    (found, _) => Ok(found),
                 }
             }
         }
@@ -131,8 +136,13 @@ pub(crate) fn lyrics_from_pipe(v: &Value) -> Result<Option<Lyrics>> {
             let code = err
                 .at(&["extensions", "code"])
                 .and_then(crate::json::as_string);
+            let kind = err.str_of("type").unwrap_or_default();
+            if kind == "LyricsContentNotAvailableError" {
+                return Err(Error::NotAvailable(message));
+            }
             // A track without lyrics is reported as an error by the pipe API.
             if message.to_ascii_lowercase().contains("not found")
+                || kind.ends_with("NotFoundError")
                 || code.as_deref() == Some("NOT_FOUND")
             {
                 return Ok(None);
@@ -220,6 +230,15 @@ mod tests {
         assert_eq!(lyrics_from_pipe(&none).unwrap(), None);
         let err = json!({"data": {"track": null}, "errors": [{"message": "Lyrics not found", "path": ["track", "lyrics"]}]});
         assert_eq!(lyrics_from_pipe(&err).unwrap(), None);
+        let err = json!({"data": {"track": {"id": "1", "lyrics": null}}, "errors": [{
+            "message": "Lyrics content is not available with your offer",
+            "type": "LyricsContentNotAvailableError",
+            "path": ["track", "lyrics", "text"],
+        }]});
+        assert!(matches!(
+            lyrics_from_pipe(&err),
+            Err(Error::NotAvailable(_))
+        ));
         let err = json!({"errors": [{"message": "Unauthorized", "extensions": {"code": "UNAUTHORIZED"}}]});
         assert!(lyrics_from_pipe(&err).is_err());
     }

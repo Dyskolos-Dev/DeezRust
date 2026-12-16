@@ -45,7 +45,8 @@
         "title": "Explore",
         "items": [
           {"id": "rock", "type": "channel", "title": "Rock", "target": "/channels/rock", "background_color": "#AA3322", "pictures": [{"md5": "4b2c3d4e5f60718293a4b5c6d7e8f901", "type": "misc"}], "data": {"name": "Rock"}},
-          {"id": "30771", "type": "radio", "title": "Electro", "pictures": [{"md5": "5b2c3d4e5f60718293a4b5c6d7e8f901", "type": "misc"}], "data": {"RADIO_ID": "30771", "TITLE": "Electro"}}
+          {"id": "30771", "type": "radio", "title": "Electro", "pictures": [{"md5": "5b2c3d4e5f60718293a4b5c6d7e8f901", "type": "misc"}], "data": {"RADIO_ID": "30771", "TITLE": "Electro"}},
+          {"id": "9e269239-b4df-4d5b-a51e-a758d7982119", "type": "channel", "title": "Chill", "target": "/channels/chill", "background_color": "#A238FF", "image_linked_item": {"md5": "a4e3bd69027bc7e530e32a2511f6583a", "type": "playlist"}, "data": {"type": "channel", "name": "Chill", "slug": "chill", "logo": null, "pictures": [], "__TYPE__": "channel"}}
         ]
       },
       {"layout": "message", "title": "Empty", "items": []}

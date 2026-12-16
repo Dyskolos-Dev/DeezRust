@@ -42,9 +42,11 @@ pub(crate) fn gateway_input(page: &str, lang: &str) -> String {
     .to_string()
 }
 
+/// The item's picture; category tiles only have the one of an item they link to.
 fn item_picture(item: &Value) -> Picture {
     item.arr_of("pictures")
         .first()
+        .or_else(|| item.field("image_linked_item"))
         .map(|p| {
             picture(
                 p.str_of("md5"),
@@ -160,6 +162,14 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(matches!(&s[3].items[1], Item::Mix(m) if m.id == "radio:30771"));
+        match &s[3].items[2] {
+            Item::Mix(m) => {
+                assert_eq!(m.id, "page:channels/chill");
+                assert_eq!(m.picture.md5, "a4e3bd69027bc7e530e32a2511f6583a");
+                assert_eq!(m.picture.kind, "playlist");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

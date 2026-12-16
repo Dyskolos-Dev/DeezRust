@@ -27,8 +27,9 @@
       "total": 80
     },
     "PLAYLIST": {
-      "data": [{"PLAYLIST_ID": "1479458365", "TITLE": "Electro Classics", "PLAYLIST_PICTURE": "9c3d6f1e2a4b5c6d7e8f9a0b1c2d3e4f", "PICTURE_TYPE": "playlist", "NB_SONG": "120", "STATUS": "0", "__TYPE__": "playlist"}],
-      "count": 1,
+      "data": [{"PLAYLIST_ID": "1479458365", "TITLE": "Electro Classics", "PLAYLIST_PICTURE": "9c3d6f1e2a4b5c6d7e8f9a0b1c2d3e4f", "PICTURE_TYPE": "playlist", "NB_SONG": "120", "STATUS": "0", "__TYPE__": "playlist"},
+        {"PLAYLIST_ID": "10162038262", "TITLE": "my mix", "PARENT_USER_ID": "196110415", "PARENT_USERNAME": "someone", "PARENT_USER_PICTURE": "", "PLAYLIST_PICTURE": "2b77cee969d662f6145d779a9e8a9152-620d74ccae4cd7ee697566d197c02b9e-6cadef9aaea8678ea3c8bcebbfdd4194-d41d8cd98f00b204e9800998ecf8427e", "PICTURE_TYPE": "cover", "NB_SONG": 165, "STATUS": 2, "__TYPE__": "playlist"}],
+      "count": 2,
       "total": 400
     },
     "SHOW": {
