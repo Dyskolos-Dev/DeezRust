@@ -1,0 +1,13 @@
+{
+  "error": [],
+  "results": {
+    "data": [
+      {"SNG_ID": "3135556", "SNG_TITLE": "Harder, Better, Faster, Stronger", "ART_ID": "27", "ART_NAME": "Daft Punk", "ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "DURATION": "224", "TRACK_TOKEN": "t1", "__TYPE__": "song"},
+      {"SNG_ID": "3135553", "SNG_TITLE": "One More Time", "ART_ID": "27", "ART_NAME": "Daft Punk", "ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "DURATION": "320", "TRACK_TOKEN": "t2", "__TYPE__": "song"}
+    ],
+    "count": 2,
+    "total": 300,
+    "filtered_count": 0,
+    "next": 2
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "error": [],
+  "results": {
+    "DATA": {
+      "ART_ID": "27",
+      "ART_NAME": "Daft Punk",
+      "ART_PICTURE": "f2bc007e9133c946ac3c3907ddc5d2ea",
+      "NB_FAN": 4500000,
+      "__TYPE__": "artist"
+    },
+    "BIO": {"BIO": "<p>French electronic duo.</p><p>Thomas &amp; Guy-Manuel.</p>", "RESUME": "Duo.", "SOURCE": "Deezer"},
+    "TOP": {
+      "data": [
+        {
+          "SNG_ID": "3135556",
+          "SNG_TITLE": "Harder, Better, Faster, Stronger",
+          "ART_ID": "27",
+          "ART_NAME": "Daft Punk",
+          "ALB_ID": "302127",
+          "ALB_TITLE": "Discovery",
+          "ALB_PICTURE": "2e018122cb56986277102d2041a592c8",
+          "DURATION": "224",
+          "FILESIZE_MP3_128": "3590000",
+          "FILESIZE_MP3_320": "8970000",
+          "FILESIZE_FLAC": "25000000",
+          "TRACK_TOKEN": "fixture-track-token-hbfs",
+          "__TYPE__": "song"
+        }
+      ],
+      "count": 1,
+      "total": 100
+    },
+    "ALBUMS": {
+      "data": [
+        {"ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "ART_ID": "27", "ART_NAME": "Daft Punk", "TYPE": "1", "PHYSICAL_RELEASE_DATE": "2001-03-12", "__TYPE__": "album"},
+        {"ALB_ID": "6575789", "ALB_TITLE": "Get Lucky", "ALB_PICTURE": "311bba0fc112d15f72c8b5a65f0456c1", "ART_ID": "27", "ART_NAME": "Daft Punk", "TYPE": "0", "ORIGINAL_RELEASE_DATE": "0000-00-00", "DIGITAL_RELEASE_DATE": "2013-04-19", "__TYPE__": "album"}
+      ],
+      "count": 2,
+      "total": 37
+    },
+    "RELATED_ARTISTS": {
+      "data": [
+        {"ART_ID": "6404", "ART_NAME": "Justice", "ART_PICTURE": "e8f0a1b2c3d4e5f60718293a4b5c6d7e", "NB_FAN": 900000, "__TYPE__": "artist"},
+        {"ART_ID": "1076", "ART_NAME": "Cassius", "ART_PICTURE": "", "NB_FAN": "150000", "__TYPE__": "artist"}
+      ],
+      "count": 2,
+      "total": 20
+    }
+  }
+}

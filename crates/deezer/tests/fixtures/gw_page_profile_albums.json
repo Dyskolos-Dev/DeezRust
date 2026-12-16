@@ -1,0 +1,16 @@
+{
+  "error": [],
+  "results": {
+    "DATA": {"USER": {"USER_ID": "1234567890", "BLOG_NAME": "dz-tester"}},
+    "TAB": {
+      "albums": {
+        "data": [
+          {"ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "ART_ID": "27", "ART_NAME": "Daft Punk", "__TYPE__": "album"},
+          {"ALB_ID": "124680", "ALB_TITLE": "Cross", "ALB_PICTURE": "5f6e7d8c9b0a1f2e3d4c5b6a79881726", "ART_ID": "6404", "ART_NAME": "Justice", "__TYPE__": "album"}
+        ],
+        "count": 2,
+        "total": 2
+      }
+    }
+  }
+}

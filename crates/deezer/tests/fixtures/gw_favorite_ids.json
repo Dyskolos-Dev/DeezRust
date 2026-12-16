@@ -1,0 +1,12 @@
+{
+  "error": [],
+  "results": {
+    "data": [
+      {"SNG_ID": 3135556, "DATE_ADD": 1765000000},
+      {"SNG_ID": "3135553", "DATE_ADD": 1764000000}
+    ],
+    "count": 2,
+    "total": 2,
+    "checksum": "d41d8cd98f00b204e9800998ecf8427e"
+  }
+}

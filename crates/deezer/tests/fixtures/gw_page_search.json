@@ -1,0 +1,43 @@
+{
+  "error": [],
+  "results": {
+    "QUERY": "daft punk",
+    "FUZZINNESS": false,
+    "AUTOCORRECT": false,
+    "TOP_RESULT": [
+      {"ART_ID": "27", "ART_NAME": "Daft Punk", "ART_PICTURE": "f2bc007e9133c946ac3c3907ddc5d2ea", "NB_FAN": 4500000, "__TYPE__": "artist"}
+    ],
+    "ORDER": ["TOP_RESULT", "TRACK", "ARTIST", "ALBUM", "PLAYLIST", "SHOW"],
+    "TRACK": {
+      "data": [
+        {"SNG_ID": "3135556", "SNG_TITLE": "Harder, Better, Faster, Stronger", "ART_ID": "27", "ART_NAME": "Daft Punk", "ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "DURATION": "224", "FILESIZE_MP3_128": "3590000", "FILESIZE_FLAC": "25000000", "TRACK_TOKEN": "t1", "__TYPE__": "song"},
+        {"SNG_ID": "3135553", "SNG_TITLE": "One More Time", "ART_ID": "27", "ART_NAME": "Daft Punk", "ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "DURATION": "320", "FILESIZE_MP3_128": "5135087", "TRACK_TOKEN": "t2", "__TYPE__": "song"}
+      ],
+      "count": 2,
+      "total": 300
+    },
+    "ARTIST": {
+      "data": [{"ART_ID": "27", "ART_NAME": "Daft Punk", "ART_PICTURE": "f2bc007e9133c946ac3c3907ddc5d2ea", "NB_FAN": 4500000, "__TYPE__": "artist"}],
+      "count": 1,
+      "total": 12
+    },
+    "ALBUM": {
+      "data": [{"ALB_ID": "302127", "ALB_TITLE": "Discovery", "ALB_PICTURE": "2e018122cb56986277102d2041a592c8", "ART_ID": "27", "ART_NAME": "Daft Punk", "TYPE": "1", "__TYPE__": "album"}],
+      "count": 1,
+      "total": 80
+    },
+    "PLAYLIST": {
+      "data": [{"PLAYLIST_ID": "1479458365", "TITLE": "Electro Classics", "PLAYLIST_PICTURE": "9c3d6f1e2a4b5c6d7e8f9a0b1c2d3e4f", "PICTURE_TYPE": "playlist", "NB_SONG": "120", "STATUS": "0", "__TYPE__": "playlist"},
+        {"PLAYLIST_ID": "10162038262", "TITLE": "my mix", "PARENT_USER_ID": "196110415", "PARENT_USERNAME": "someone", "PARENT_USER_PICTURE": "", "PLAYLIST_PICTURE": "2b77cee969d662f6145d779a9e8a9152-620d74ccae4cd7ee697566d197c02b9e-6cadef9aaea8678ea3c8bcebbfdd4194-d41d8cd98f00b204e9800998ecf8427e", "PICTURE_TYPE": "cover", "NB_SONG": 165, "STATUS": 2, "__TYPE__": "playlist"}],
+      "count": 2,
+      "total": 400
+    },
+    "SHOW": {
+      "data": [{"SHOW_ID": "1234", "SHOW_NAME": "Tech Talk", "SHOW_ART_MD5": "0123456789abcdef0123456789abcdef", "__TYPE__": "show"}],
+      "count": 1,
+      "total": 3
+    },
+    "RADIO": {"data": [], "count": 0, "total": 0},
+    "USER": {"data": [], "count": 0, "total": 0}
+  }
+}
