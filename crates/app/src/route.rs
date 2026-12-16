@@ -47,6 +47,13 @@ impl Default for History {
 impl History {
     const LIMIT: usize = 100;
 
+    pub fn starting_at(route: Route) -> Self {
+        Self {
+            current: route,
+            ..Self::default()
+        }
+    }
+
     pub fn current(&self) -> &Route {
         &self.current
     }

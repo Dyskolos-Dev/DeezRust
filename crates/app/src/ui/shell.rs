@@ -1,11 +1,12 @@
 //! The main window: sidebar, main area with its top bar, side panel, player bar and toasts.
 use crate::app::{App, Ctx, Element, Message, Panel, Session, MAIN_SCROLL, SEARCH_INPUT};
+use crate::backend::UpdateStatus;
 use crate::pages;
 use crate::route::Route;
 use crate::ui::dialog::{self, PlaylistMsg};
 use crate::ui::style;
 use crate::ui::theme::{alpha, layout, radius, size, space, BLACK, SEMIBOLD};
-use crate::ui::widgets::buttons::{icon_button, icon_button_tip, secondary, with_tip};
+use crate::ui::widgets::buttons::{icon_button, icon_button_tip, link, secondary, with_tip};
 use crate::ui::widgets::context_menu::{self, dropdown};
 use crate::ui::widgets::cover::art;
 use crate::ui::widgets::ellipsize;
@@ -65,7 +66,12 @@ fn offline_banner<'a>(cx: &Ctx<'a>) -> Element<'a> {
     container(
         row![
             icon(Icon::WifiOff, 16.0).color(pal.danger),
-            text(cx.t("offline.banner")).size(size::SMALL + 0.5),
+            text(cx.t(if cx.downloads.tracks.is_empty() {
+                "offline.banner"
+            } else {
+                "offline.banner_downloads"
+            }))
+            .size(size::SMALL + 0.5),
         ]
         .spacing(space::S)
         .align_y(Alignment::Center),
@@ -74,6 +80,63 @@ fn offline_banner<'a>(cx: &Ctx<'a>) -> Element<'a> {
     .padding([space::XS + 2.0, space::L])
     .style(style::filled(alpha(pal.danger, 0.16), 0.0))
     .into()
+}
+
+/// A new version of DeezRust, until it is installed, skipped or put off.
+fn update_banner<'a>(app: &'a App, cx: &Ctx<'a>) -> Option<Element<'a>> {
+    let pal = cx.pal;
+    let (label, notes) = match &app.update_status {
+        UpdateStatus::Available { version, notes } | UpdateStatus::Ready { version, notes } => {
+            if app.update_dismissed.as_ref() == Some(version) {
+                return None;
+            }
+            let key = match app.update_status {
+                UpdateStatus::Ready { .. } => "updates.banner_ready",
+                _ => "updates.banner_available",
+            };
+            (cx.i18n.tf(key, &[("version", version)]), notes.as_str())
+        }
+        UpdateStatus::Downloading { version, progress } if app.update_wanted => {
+            let percent = format!("{:.0}", progress * 100.0);
+            let values = [("version", version.as_str()), ("percent", &percent)];
+            (cx.i18n.tf("updates.downloading", &values), "")
+        }
+        _ => return None,
+    };
+    let action =
+        |key: &'static str, message| link(pal, cx.t(key), size::SMALL + 0.5, pal.accent, message);
+    let mut bar = row![
+        icon(Icon::Sparkles, 16.0).color(pal.accent),
+        text(label).size(size::SMALL + 0.5).font(SEMIBOLD),
+    ]
+    .spacing(space::L)
+    .align_y(Alignment::Center);
+    if !notes.trim().is_empty() {
+        bar = bar.push(action("updates.notes", Message::ShowUpdateNotes));
+    }
+    match &app.update_status {
+        UpdateStatus::Available { .. } => {
+            bar = bar
+                .push(action("updates.download", Message::DownloadUpdate))
+                .push(action("updates.skip", Message::SkipUpdate));
+        }
+        UpdateStatus::Ready { .. } => {
+            bar = bar
+                .push(action("updates.install", Message::InstallUpdate))
+                .push(action("updates.skip", Message::SkipUpdate));
+        }
+        _ => {}
+    }
+    if app.update_offer().is_some() {
+        let later = Some(Message::DismissUpdate);
+        let close = icon_button(pal, Icon::X, 12.0, false, later);
+        bar = bar.push(with_tip(cx, close, cx.t("updates.later")));
+    }
+    let banner = container(bar)
+        .center_x(Length::Fill)
+        .padding([space::XS, space::L])
+        .style(style::filled(alpha(pal.accent, 0.14), 0.0));
+    Some(banner.into())
 }
 
 fn logged_in<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
@@ -95,6 +158,7 @@ fn logged_in<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let banner = (!app.online).then(|| offline_banner(cx));
     column![
         banner,
+        update_banner(app, cx),
         container(middle.height(Length::Fill)).padding(Padding {
             top: space::S,
             right: space::S,
@@ -369,7 +433,12 @@ fn sidebar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     ]
     .spacing(space::XXS);
 
-    let playlists: Element<'a> = match app.library.playlists.get() {
+    // Without an account yet, those that can be listened to.
+    let downloaded = || {
+        let library = app.library.offline.get().filter(|_| app.account_pending);
+        library.map(|l| &l.playlists)
+    };
+    let playlists: Element<'a> = match app.library.playlists.get().or_else(downloaded) {
         Some(list) => Column::with_children(list.iter().map(|p| {
             let active = *current == Route::Playlist(p.id);
             button(
@@ -393,16 +462,7 @@ fn sidebar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         None => widgets::skeleton::rows(cx, 4),
     };
 
-    let active_downloads = app
-        .downloads
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.state,
-                crate::backend::DownloadState::Queued | crate::backend::DownloadState::Downloading
-            )
-        })
-        .count();
+    let active_downloads = app.downloads.active();
     let downloads_label: Element<'a> = if active_downloads > 0 {
         row![
             text(cx.t("nav.downloads")).size(size::BODY).font(SEMIBOLD),

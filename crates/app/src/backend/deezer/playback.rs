@@ -24,7 +24,8 @@ const MIX_MARGIN: usize = 2;
 /// Deezer counts a listen after 30 s.
 const LISTEN_MS: u64 = 30_000;
 
-/// Opens Deezer streams for the player, at the quality of the settings.
+/// Opens tracks for the player: the downloaded copy if there is one, or Deezer's stream at the
+/// quality of the settings.
 pub struct Source {
     pub shared: Arc<Shared>,
     pub runtime: Handle,
@@ -33,6 +34,12 @@ pub struct Source {
 impl SourceProvider for Source {
     fn open(&self, track: &Track) -> Result<MediaSource, SourceError> {
         // Called on a decode thread of the player, which may block.
+        let copy = (!is_episode(track)).then(|| self.shared.offline.source(track.id));
+        if let Some((source, quality)) = copy.flatten() {
+            self.shared.forget_failure(track.id);
+            self.shared.note_quality(track.id, quality);
+            return Ok(source);
+        }
         match self.runtime.block_on(open(&self.shared, track)) {
             Ok(stream) => {
                 self.shared.forget_failure(track.id);

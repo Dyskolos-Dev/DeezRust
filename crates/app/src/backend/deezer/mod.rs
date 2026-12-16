@@ -3,19 +3,27 @@
 //! - this module: the session, the catalogue and the library, errors and connectivity;
 //! - [`playback`]: streams for the player, its events, mixes, listen logging;
 //! - [`pictures`]: artwork and its disk cache;
+//! - [`offline`]: downloads and the offline library;
+//! - [`updates`]: new versions of DeezRust;
 //! - [`session_store`]: the saved ARL;
 //! - [`login`]: the app's side of the login window.
 //!
 //! Everything runs on a Tokio runtime of its own, so that streams outlive the UI task that
 //! started them and the player's threads can wait on it.
+//!
+//! Without network, the account as last seen stands in for the session, the library of downloads
+//! answers for what it has, and the session opens by itself when the network is back.
 mod login;
+mod offline;
 mod pictures;
 mod playback;
 mod session_store;
+mod updates;
 
 use super::{
-    Backend, BackendError, BackendEvent, BackendResult, DownloadTarget, ErrorKind, Fut,
-    LibraryItem, PlayerCommand, PlayerEvent, RepeatMode, RgbaImage, UpdateStatus,
+    Backend, BackendError, BackendEvent, BackendResult, DownloadAction, DownloadKey,
+    DownloadTarget, ErrorKind, Fut, LibraryItem, OfflineLibrary, PlayerCommand, PlayerEvent,
+    RepeatMode, RgbaImage, SignedIn, UpdateStatus,
 };
 use crate::i18n::{I18n, Lang};
 use dz_core::settings::UpdateChannel;
@@ -26,8 +34,9 @@ use dz_core::{
 use dz_deezer::{Error, Favorite, MixKind, Session, SessionState};
 use dz_player::{OutputKind, Player};
 use iced::futures::stream::{self, BoxStream, StreamExt};
+use offline::Offline;
 use pictures::Pictures;
-use session_store::SessionStore;
+use session_store::{SavedSession, SessionStore};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
@@ -35,6 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockWriteGuard};
 use std::time::Duration;
 use tokio::sync::broadcast;
+use updates::Updates;
 
 const DEEZER_HOST: &str = "www.deezer.com:443";
 /// How often to look for the network once it is lost.
@@ -47,8 +57,20 @@ const DISCOGRAPHY: u32 = 100;
 pub struct DeezerBackend {
     shared: Arc<Shared>,
     player: Player,
+    updates: Arc<Updates>,
     /// Only `None` while dropping.
     runtime: Option<tokio::runtime::Runtime>,
+}
+
+/// Where the backend keeps its files; the offline library is where the settings say.
+struct Folders {
+    session: PathBuf,
+    pictures: PathBuf,
+    /// The key of the offline library.
+    offline_key: PathBuf,
+    updates: PathBuf,
+    /// The version of DeezRust the user skipped.
+    config: PathBuf,
 }
 
 /// The mix that fills the queue; `generation` tells two plays of the same mix apart.
@@ -60,11 +82,14 @@ struct PlayingMix {
 
 struct Shared {
     session: RwLock<Option<Session>>,
+    /// The ARL to open a session with once there is a network.
+    waiting: Mutex<Option<SavedArl>>,
     /// Held while signing in again for another language.
     relogin: tokio::sync::Mutex<()>,
     settings: RwLock<Settings>,
     store: SessionStore,
     pictures: Pictures,
+    offline: Offline,
     events: broadcast::Sender<BackendEvent>,
     online: AtomicBool,
     /// The last generation given, and the mix playing.
@@ -77,6 +102,13 @@ struct Shared {
     qualities: Mutex<HashMap<Id, AudioQuality>>,
     /// The task waiting on the login window; aborting it closes the window.
     login_window: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+#[derive(Clone)]
+struct SavedArl {
+    arl: String,
+    /// It comes from the session file, not from the environment.
+    saved: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -119,9 +151,17 @@ impl Shared {
 
     /// The session, whatever its language.
     fn current(&self) -> BackendResult<Session> {
-        let session = self.session.read().unwrap_or_else(|e| e.into_inner());
-        session.clone().ok_or_else(|| {
-            BackendError::with_kind(ErrorKind::SignedOut, self.i18n().t("account.signed_out"))
+        let session = {
+            let session = self.session.read().unwrap_or_else(|e| e.into_inner());
+            session.clone()
+        };
+        session.ok_or_else(|| {
+            let i18n = self.i18n();
+            if lock(&self.waiting).is_some() {
+                BackendError::with_kind(ErrorKind::Network, i18n.t("error.network"))
+            } else {
+                BackendError::with_kind(ErrorKind::SignedOut, i18n.t("account.signed_out"))
+            }
         })
     }
 
@@ -170,16 +210,70 @@ impl Shared {
     }
 
     /// Makes a session that the user just opened the current one, and saves it.
-    fn install(&self, session: Session) -> User {
-        if let Err(e) = self.store.save(&session.state()) {
+    fn install(self: &Arc<Self>, session: Session) -> User {
+        let user = session.user();
+        if let Err(e) = self.remember(&session) {
             let detail = e.to_string();
             let i18n = self.i18n();
             let text = i18n.tf("error.session_not_saved", &[("error", &detail)]);
             self.emit(BackendEvent::Error(text));
         }
-        let user = session.user();
+        lock(&self.waiting).take();
         self.set_session(Some(session));
+        self.downloads_back_online();
         user
+    }
+
+    /// Saves the session and its account, unless they are already.
+    fn remember(&self, session: &Session) -> std::io::Result<()> {
+        let saved = SavedSession {
+            state: session.state(),
+            user: Some(session.user()),
+        };
+        if self.store.load().as_ref() == Some(&saved) {
+            return Ok(());
+        }
+        self.store.save(&saved)
+    }
+
+    /// Opens the session of a saved ARL.
+    async fn reopen(self: &Arc<Self>, saved: &SavedArl) -> Result<User, Error> {
+        let was_waiting = lock(&self.waiting).is_some();
+        match self.sign_in(saved.arl.clone()).await {
+            // The user logged out, or in with another account, meanwhile.
+            Ok(session) if was_waiting && lock(&self.waiting).is_none() => Ok(session.user()),
+            Ok(session) => {
+                if saved.saved {
+                    if let Err(e) = self.remember(&session) {
+                        tracing::warn!("the session was not saved again: {e}");
+                    }
+                }
+                let user = session.user();
+                lock(&self.waiting).take();
+                self.set_session(Some(session));
+                Ok(user)
+            }
+            Err(e) => {
+                if e.is_auth() && saved.saved {
+                    if let Err(e) = self.store.clear() {
+                        tracing::warn!("cannot remove the expired session: {e}");
+                    }
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// A call to Deezer with the current session.
+    async fn ask<T, F>(self: &Arc<Self>, f: impl FnOnce(Session) -> F) -> BackendResult<T>
+    where
+        F: Future<Output = Result<T, Error>>,
+    {
+        let session = self.localized().await?;
+        match f(session.clone()).await {
+            Ok(value) => Ok(value),
+            Err(e) => Err(self.fail(&session, e).await),
+        }
     }
 
     // ---- errors ----
@@ -235,9 +329,20 @@ impl Shared {
             if let Err(e) = self.store.clear() {
                 tracing::warn!("cannot remove the expired session: {e}");
             }
+            self.update_hold();
             self.emit(BackendEvent::SignedOut(error.text.clone()));
         }
         error
+    }
+
+    /// No network at start: the account as last seen stands in until `saved` opens its session.
+    fn start_without_network(self: &Arc<Self>, saved: SavedArl, user: User) -> SignedIn {
+        *lock(&self.waiting) = Some(saved);
+        self.went_offline();
+        SignedIn {
+            user,
+            offline: true,
+        }
     }
 
     /// Tells the UI the network is gone, and watches for its return. Needs the runtime.
@@ -246,6 +351,7 @@ impl Shared {
             return;
         }
         self.emit(BackendEvent::Online(false));
+        self.update_hold();
         let shared = self.clone();
         tokio::spawn(async move {
             loop {
@@ -253,17 +359,32 @@ impl Shared {
                 if shared.reachable().await {
                     shared.online.store(true, Ordering::Release);
                     shared.emit(BackendEvent::Online(true));
+                    shared.downloads_back_online();
                     return;
                 }
             }
         });
     }
 
-    async fn reachable(&self) -> bool {
+    async fn reachable(self: &Arc<Self>) -> bool {
         let connect = tokio::net::TcpStream::connect(DEEZER_HOST);
         let connected = tokio::time::timeout(PROBE_EVERY, connect).await;
         if !matches!(connected, Ok(Ok(_))) {
             return false;
+        }
+        let waiting = lock(&self.waiting).clone();
+        if let Some(saved) = waiting {
+            // Started without network: this is the first chance to open the session.
+            return match self.reopen(&saved).await {
+                Ok(_) => true,
+                Err(e) if e.is_auth() => {
+                    lock(&self.waiting).take();
+                    let error = self.phrase(&Error::SessionExpired);
+                    self.emit(BackendEvent::SignedOut(error.text));
+                    true
+                }
+                Err(_) => false,
+            };
         }
         let Ok(session) = self.current() else {
             return true;
@@ -333,20 +454,22 @@ impl Shared {
 impl DeezerBackend {
     /// The installed app's backend: the system's sound output and the user's folders.
     pub fn new(settings: Settings) -> anyhow::Result<Self> {
-        Self::build(
-            settings,
-            SessionStore::default_location(),
-            dz_core::paths::cache_dir().join("pictures"),
-            OutputKind::Device,
-        )
+        let cache = dz_core::paths::cache_dir();
+        let folders = Folders {
+            session: SessionStore::default_path(),
+            pictures: cache.join("pictures"),
+            offline_key: dz_offline::LibraryConfig::from_settings(&settings.downloads).key_path,
+            updates: cache.join("updates"),
+            config: dz_core::paths::config_dir(),
+        };
+        let backend = Self::build(settings, folders, OutputKind::Device)?;
+        if let Some(runtime) = &backend.runtime {
+            runtime.spawn(backend.updates.clone().run());
+        }
+        Ok(backend)
     }
 
-    fn build(
-        settings: Settings,
-        store: SessionStore,
-        picture_dir: PathBuf,
-        output: OutputKind,
-    ) -> anyhow::Result<Self> {
+    fn build(settings: Settings, folders: Folders, output: OutputKind) -> anyhow::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .thread_name("deezrust-net")
@@ -355,10 +478,12 @@ impl DeezerBackend {
         let audio = settings.audio.clone();
         let shared = Arc::new(Shared {
             session: RwLock::new(None),
+            waiting: Mutex::new(None),
             relogin: tokio::sync::Mutex::new(()),
             settings: RwLock::new(settings),
-            store,
-            pictures: Pictures::new(picture_dir),
+            store: SessionStore::new(folders.session),
+            pictures: Pictures::new(folders.pictures),
+            offline: Offline::new(folders.offline_key),
             events: broadcast::channel(512).0,
             online: AtomicBool::new(true),
             mix: Mutex::new((0, None)),
@@ -367,6 +492,12 @@ impl DeezerBackend {
             qualities: Mutex::new(HashMap::new()),
             login_window: Mutex::new(None),
         });
+        {
+            // Before the player, which may want a downloaded track at once.
+            let _inside = runtime.enter();
+            shared.start_offline();
+        }
+        let updates = Updates::new(shared.clone(), folders.updates, folders.config);
         let source = playback::Source {
             shared: shared.clone(),
             runtime: runtime.handle().clone(),
@@ -378,6 +509,7 @@ impl DeezerBackend {
         Ok(Self {
             shared,
             player,
+            updates: Arc::new(updates),
             runtime: Some(runtime),
         })
     }
@@ -404,13 +536,7 @@ impl DeezerBackend {
         F: Future<Output = Result<T, Error>> + Send + 'static,
     {
         let shared = self.shared.clone();
-        self.spawn(async move {
-            let session = shared.localized().await?;
-            match f(session.clone()).await {
-                Ok(value) => Ok(value),
-                Err(e) => Err(shared.fail(&session, e).await),
-            }
-        })
+        self.spawn(async move { shared.ask(f).await })
     }
 
     fn refuse<T: Send + 'static>(&self, text: &str) -> Fut<T> {
@@ -519,30 +645,46 @@ async fn favorite(session: &Session, what: Favorite, on: bool) -> Result<(), Err
 }
 
 impl Backend for DeezerBackend {
-    fn restore_session(&self) -> Fut<Option<User>> {
+    fn restore_session(&self) -> Fut<Option<SignedIn>> {
         let shared = self.shared.clone();
         self.spawn(async move {
+            // Opened meanwhile, when the network came back.
+            if let Ok(session) = shared.current() {
+                return Ok(Some(SignedIn {
+                    user: session.user(),
+                    offline: false,
+                }));
+            }
             // For development: an ARL from the environment, never saved.
             let from_env = std::env::var("DEEZER_ARL").ok().filter(|a| !a.is_empty());
-            let saved = from_env.is_none();
-            let Some(arl) = from_env.or_else(|| shared.store.load().map(|s| s.arl)) else {
-                return Ok(None);
-            };
-            match shared.sign_in(arl).await {
-                Ok(session) => {
-                    let user = session.user();
-                    shared.set_session(Some(session));
-                    Ok(Some(user))
-                }
-                Err(e) if e.is_auth() => {
-                    if saved {
-                        if let Err(e) = shared.store.clear() {
-                            tracing::warn!("cannot remove the expired session: {e}");
-                        }
+            let (saved, user) = match from_env {
+                Some(arl) => (SavedArl { arl, saved: false }, None),
+                None => match shared.store.load() {
+                    Some(s) => {
+                        let arl = s.state.arl;
+                        (SavedArl { arl, saved: true }, s.user)
                     }
-                    Err(shared.phrase(&Error::SessionExpired))
+                    None => return Ok(None),
+                },
+            };
+            match shared.reopen(&saved).await {
+                Ok(user) => {
+                    shared.downloads_back_online();
+                    Ok(Some(SignedIn {
+                        user,
+                        offline: false,
+                    }))
                 }
-                Err(e) => Err(shared.phrase(&e)),
+                Err(e) if e.is_auth() => Err(shared.phrase(&Error::SessionExpired)),
+                Err(e) => {
+                    let error = shared.phrase(&e);
+                    match user {
+                        Some(user) if is_network(&e) => {
+                            Ok(Some(shared.start_without_network(saved, user)))
+                        }
+                        _ => Err(error),
+                    }
+                }
             }
         })
     }
@@ -590,7 +732,9 @@ impl Backend for DeezerBackend {
         if let Err(e) = self.shared.store.clear() {
             return self.refuse(&e.to_string());
         }
+        lock(&self.shared.waiting).take();
         self.shared.set_session(None);
+        self.shared.update_hold();
         self.shared.set_mix(None);
         self.player.clear_queue();
         Box::pin(async { Ok(()) })
@@ -614,7 +758,11 @@ impl Backend for DeezerBackend {
     }
 
     fn album(&self, id: Id) -> Fut<Album> {
-        self.call(move |s| async move { s.album(id).await })
+        let shared = self.shared.clone();
+        self.spawn(async move {
+            let album = shared.ask(|s| async move { s.album(id).await }).await;
+            shared.or_downloaded(album, move |o| o.album(id)).await
+        })
     }
 
     fn artist(&self, id: Id) -> Fut<Artist> {
@@ -633,7 +781,18 @@ impl Backend for DeezerBackend {
     }
 
     fn playlist(&self, id: Id) -> Fut<Playlist> {
-        self.call(move |s| async move { s.playlist_full(id).await })
+        let shared = self.shared.clone();
+        self.spawn(async move {
+            let playlist = shared.ask(|s| async move { s.playlist_full(id).await });
+            let playlist = playlist.await;
+            if let Ok(playlist) = &playlist {
+                let (shared, current) = (shared.clone(), playlist.clone());
+                tokio::spawn(async move { shared.sync_playlist(current).await });
+            }
+            shared
+                .or_downloaded(playlist, move |o| o.playlist(id))
+                .await
+        })
     }
 
     fn podcast(&self, id: Id) -> Fut<Podcast> {
@@ -666,11 +825,23 @@ impl Backend for DeezerBackend {
     fn picture(&self, picture: Picture, size: u32) -> Fut<RgbaImage> {
         let shared = self.shared.clone();
         self.spawn(async move {
-            let session = shared.current()?;
-            match shared.pictures.load(&session, &picture, size).await {
-                Ok(image) => Ok(image),
-                Err(e) => Err(shared.fail(&session, e).await),
+            if let Some(image) = shared.pictures.cached(&picture, size).await {
+                return Ok(image);
             }
+            let fetched = match shared.current() {
+                Ok(session) => match shared.pictures.fetch(&session, &picture, size).await {
+                    Ok(image) => return Ok(image),
+                    Err(e) => shared.fail(&session, e).await,
+                },
+                Err(e) => e,
+            };
+            let copy = shared.clone();
+            let cover = pictures::blocking(move || {
+                let bytes = copy.offline.cover(&picture);
+                let bytes = bytes.ok_or(std::io::ErrorKind::NotFound)?;
+                pictures::decode_at(&bytes, size)
+            });
+            cover.await.map_err(|_| fetched)
         })
     }
 
@@ -733,26 +904,67 @@ impl Backend for DeezerBackend {
         self.call(move |s| async move { s.remove_from_playlist(id, &ids(&tracks)).await })
     }
 
-    // Downloads and updates: dz-offline and dz-updater are not wired in yet.
-
-    fn offline_tracks(&self) -> Fut<Vec<Track>> {
-        Box::pin(async { Ok(Vec::new()) })
+    fn offline_library(&self) -> Fut<OfflineLibrary> {
+        let shared = self.shared.clone();
+        self.spawn(async move {
+            let contents = tokio::task::spawn_blocking(move || shared.offline.contents());
+            contents.await.map_err(|e| BackendError::new(e.to_string()))
+        })
     }
 
-    fn download(&self, _target: DownloadTarget) -> Fut<()> {
-        self.refuse(self.shared.i18n().t("downloads.unavailable"))
+    fn download(&self, target: DownloadTarget) -> Fut<()> {
+        let shared = self.shared.clone();
+        self.spawn(async move { shared.download(target).await })
     }
 
-    fn cancel_download(&self, _id: u64) -> Fut<()> {
-        Box::pin(async { Ok(()) })
+    fn change_download(&self, key: DownloadKey, action: DownloadAction) -> Fut<()> {
+        let shared = self.shared.clone();
+        self.spawn(async move { shared.change_download(key, action).await })
+    }
+
+    fn pause_downloads(&self, paused: bool) -> Fut<()> {
+        let shared = self.shared.clone();
+        self.spawn(async move {
+            shared.pause_downloads(paused);
+            Ok(())
+        })
     }
 
     fn clear_offline_library(&self) -> Fut<()> {
-        Box::pin(async { Ok(()) })
+        let shared = self.shared.clone();
+        self.spawn(async move { shared.clear_library().await })
     }
 
-    fn check_update(&self, _channel: UpdateChannel) -> Fut<UpdateStatus> {
-        self.refuse(self.shared.i18n().t("updates.unavailable"))
+    fn move_offline_library(&self, folder: Option<PathBuf>) -> Fut<()> {
+        let shared = self.shared.clone();
+        self.spawn(async move { shared.move_library(folder).await })
+    }
+
+    fn check_update(&self, channel: UpdateChannel) -> Fut<UpdateStatus> {
+        let updates = self.updates.clone();
+        self.spawn(async move {
+            updates.check(channel, true).await?;
+            Ok(updates.status())
+        })
+    }
+
+    fn download_update(&self) -> Fut<()> {
+        let updates = self.updates.clone();
+        self.spawn(async move { updates.download().await })
+    }
+
+    fn install_update(&self) -> Fut<()> {
+        let updates = self.updates.clone();
+        self.spawn(async move { updates.install() })
+    }
+
+    fn skip_update(&self) -> Fut<()> {
+        let updates = self.updates.clone();
+        self.spawn(async move { updates.skip() })
+    }
+
+    fn shutdown(&self) {
+        self.updates.shutdown();
     }
 
     fn player(&self, command: PlayerCommand) -> Fut<()> {
@@ -775,21 +987,39 @@ impl Backend for DeezerBackend {
     }
 
     fn apply_settings(&self, settings: Settings) -> Fut<()> {
-        let mut current = self.settings_mut();
-        if current.audio != settings.audio {
-            self.player.set_audio_settings(settings.audio.clone());
+        let (downloads, updates) = {
+            let mut current = self.settings_mut();
+            if current.audio != settings.audio {
+                self.player.set_audio_settings(settings.audio.clone());
+            }
+            let downloads = current.downloads != settings.downloads;
+            let updates = current.updates != settings.updates && settings.updates.auto_check;
+            *current = settings;
+            (downloads, updates)
+        };
+        if updates {
+            self.updates.settings_changed();
         }
-        *current = settings;
-        Box::pin(async { Ok(()) })
+        if !downloads {
+            return Box::pin(async { Ok(()) });
+        }
+        let shared = self.shared.clone();
+        self.spawn(async move {
+            shared.download_settings_changed().await;
+            Ok(())
+        })
     }
 
     fn events(&self) -> BoxStream<'static, BackendEvent> {
         let rx = self.shared.events.subscribe();
         let shared = self.shared.clone();
         let player = self.player.clone();
+        let updates = self.updates.clone();
         let snapshot = move || -> VecDeque<BackendEvent> {
             let mut events = playback::snapshot(player.status());
             events.push(BackendEvent::Online(shared.online.load(Ordering::Acquire)));
+            events.push(BackendEvent::Downloads(shared.offline.downloads()));
+            events.push(BackendEvent::Update(updates.status()));
             events.into()
         };
         let first = snapshot();

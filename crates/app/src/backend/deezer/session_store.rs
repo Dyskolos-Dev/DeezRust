@@ -1,10 +1,27 @@
-//! The saved session: the ARL, protected on disk.
+//! The saved session: the ARL and the account it opens, protected on disk.
 //!
 //! On Windows the file is wrapped with DPAPI: only the same Windows user on the same machine can
 //! read it. Elsewhere it holds the plain session with owner-only permissions.
+use dz_core::User;
 use dz_deezer::SessionState;
+use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedSession {
+    #[serde(flatten)]
+    pub state: SessionState,
+    /// The account as last seen, to start without network.
+    #[serde(default, deserialize_with = "if_readable")]
+    pub user: Option<User>,
+}
+
+/// An account saved by another version must not cost the user their session.
+fn if_readable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<User>, D::Error> {
+    let user = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(user).unwrap_or_default())
+}
 
 pub struct SessionStore {
     path: PathBuf,
@@ -15,14 +32,14 @@ impl SessionStore {
         Self { path }
     }
 
-    /// The store of the installed app.
-    pub fn default_location() -> Self {
-        Self::new(dz_core::paths::config_dir().join("deezer-session.bin"))
+    /// The file of the installed app.
+    pub fn default_path() -> PathBuf {
+        dz_core::paths::config_dir().join("deezer-session.bin")
     }
 
     /// The saved session; `None` when there is none or it cannot be read (another Windows
     /// user's file, a damaged one…): logging in again replaces it.
-    pub fn load(&self) -> Option<SessionState> {
+    pub fn load(&self) -> Option<SavedSession> {
         let file = match std::fs::read(&self.path) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
@@ -31,10 +48,10 @@ impl SessionStore {
                 return None;
             }
         };
-        let state = platform::unprotect(&file)
+        let session = platform::unprotect(&file)
             .and_then(|json| serde_json::from_slice(&json).map_err(io::Error::other));
-        match state {
-            Ok(state) => Some(state),
+        match session {
+            Ok(session) => Some(session),
             Err(e) => {
                 tracing::warn!("the saved session is unusable: {e}");
                 None
@@ -42,8 +59,8 @@ impl SessionStore {
         }
     }
 
-    pub fn save(&self, state: &SessionState) -> io::Result<()> {
-        let json = serde_json::to_vec(state).map_err(io::Error::other)?;
+    pub fn save(&self, session: &SavedSession) -> io::Result<()> {
+        let json = serde_json::to_vec(session).map_err(io::Error::other)?;
         let file = platform::protect(&json)?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -162,6 +179,20 @@ mod platform {
 mod tests {
     use super::*;
 
+    fn saved(arl: &str) -> SavedSession {
+        SavedSession {
+            state: SessionState::new(arl),
+            user: None,
+        }
+    }
+
+    #[test]
+    fn sessions_saved_before_the_account_was_kept_still_load() {
+        let json = r#"{"arl":"abc","language":"fr"}"#;
+        let session: SavedSession = serde_json::from_str(json).unwrap();
+        assert_eq!((session.state.arl.as_str(), session.user), ("abc", None));
+    }
+
     #[test]
     fn a_session_is_saved_protected_and_cleared() {
         let dir = tempfile::tempdir().unwrap();
@@ -170,15 +201,21 @@ mod tests {
         assert_eq!(store.load(), None);
         store.clear().unwrap();
 
-        let state = SessionState::new("0123456789abcdef");
-        store.save(&state).unwrap();
-        assert_eq!(store.load(), Some(state.clone()));
+        let session = SavedSession {
+            state: SessionState::new("0123456789abcdef"),
+            user: Some(User {
+                name: "Ada".into(),
+                ..User::default()
+            }),
+        };
+        store.save(&session).unwrap();
+        assert_eq!(store.load(), Some(session.clone()));
         if cfg!(windows) {
             let raw = std::fs::read(&path).unwrap();
-            assert!(!raw.windows(16).any(|w| w == state.arl.as_bytes()));
+            assert!(!raw.windows(16).any(|w| w == session.state.arl.as_bytes()));
         }
-        store.save(&SessionState::new("fedcba")).unwrap();
-        assert_eq!(store.load().unwrap().arl, "fedcba");
+        store.save(&saved("fedcba")).unwrap();
+        assert_eq!(store.load().unwrap().state.arl, "fedcba");
         store.clear().unwrap();
         assert_eq!(store.load(), None);
     }
@@ -189,5 +226,12 @@ mod tests {
         let path = dir.path().join("session");
         std::fs::write(&path, b"junk").unwrap();
         assert_eq!(SessionStore::new(path).load(), None);
+    }
+
+    #[test]
+    fn an_account_of_another_version_keeps_the_session() {
+        let json = r#"{"arl":"abc","language":"fr","user":{"id":5,"name":"Ada"}}"#;
+        let saved: SavedSession = serde_json::from_str(json).unwrap();
+        assert_eq!((saved.state.arl.as_str(), saved.user), ("abc", None));
     }
 }

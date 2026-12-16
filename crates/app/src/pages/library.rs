@@ -3,7 +3,7 @@ use crate::app::{App, Ctx, Element, Loadable, Message, TrackSource};
 use crate::pages::{inset, notice, padded, page_title};
 use crate::ui::theme::{size, space};
 use crate::ui::widgets::buttons::fab;
-use crate::ui::widgets::carousel::{cards_in_reach, grid};
+use crate::ui::widgets::carousel::{cards_in_reach, grid, section};
 use crate::ui::widgets::cover::item_card;
 use crate::ui::widgets::icons::Icon;
 use crate::ui::widgets::skeleton;
@@ -82,17 +82,46 @@ pub fn history<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     )
 }
 
+/// What plays without network: playlists and albums, then every track.
 pub fn downloaded<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
-    tracks_page(
-        cx,
-        cx.t("nav.downloaded"),
-        &app.library.offline,
-        TrackSource::Offline,
-        (
-            Icon::HardDriveDownload,
-            cx.t("library.no_offline_title"),
-            cx.t("library.no_offline"),
-        ),
+    let title = cx.t("nav.downloaded");
+    let library = match &app.library.offline {
+        Loadable::Loaded(library) if !library.tracks.is_empty() => library,
+        other => {
+            let body = match other {
+                Loadable::Loading => skeleton::rows(cx, 10),
+                Loadable::Failed(e) => {
+                    notice(cx, Icon::CircleAlert, cx.t("error.title"), e.clone())
+                }
+                Loadable::Loaded(_) => notice(
+                    cx,
+                    Icon::HardDriveDownload,
+                    cx.t("library.no_offline_title"),
+                    cx.t("library.no_offline").to_owned(),
+                ),
+            };
+            return padded(column![title_row(cx, title, None, None), body].spacing(space::XL));
+        }
+    };
+    let cards = |title: &'static str, items: Vec<Item>| {
+        (!items.is_empty()).then(|| {
+            let cards = items.iter().map(|i| item_card(cx, i)).collect();
+            section(cx, cx.t(title).to_owned(), None, cards, None)
+        })
+    };
+    let count = library.tracks.len();
+    let count = cx.i18n.count(count, "count.tracks_one", "count.tracks");
+    let play = Message::PlayFrom(TrackSource::Offline, 0);
+    let playlists = library.playlists.iter().cloned().map(Item::Playlist);
+    let albums = library.albums.iter().cloned().map(Item::Album);
+    padded(
+        column![
+            title_row(cx, title, Some(count), Some(play)),
+            cards("nav.playlists", playlists.collect()),
+            cards("nav.albums", albums.collect()),
+            track_list(cx, &library.tracks, TrackSource::Offline, true, true),
+        ]
+        .spacing(space::XL),
     )
 }
 

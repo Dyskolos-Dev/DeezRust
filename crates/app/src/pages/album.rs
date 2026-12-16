@@ -1,5 +1,7 @@
 //! Album page.
 use crate::app::{App, Collection, Ctx, Element, Message, TrackSource};
+use crate::backend::{DownloadAction, DownloadKey, DownloadState};
+use crate::route::Route;
 use crate::ui::dialog::PlaylistMsg;
 use crate::ui::style;
 use crate::ui::theme::{size, space};
@@ -52,6 +54,64 @@ fn save_button<'a>(cx: &Ctx<'a>, collection: Collection, saved: bool) -> Element
     with_tip(cx, saved, cx.t("menu.unsave"))
 }
 
+fn download_key(collection: &Collection) -> Option<DownloadKey> {
+    match collection {
+        Collection::Album(id) => Some(DownloadKey::Album(*id)),
+        Collection::Playlist(id) => Some(DownloadKey::Playlist(*id)),
+        Collection::Artist(_) | Collection::Mix(_) => None,
+    }
+}
+
+/// Downloads an album or a playlist, or says where its download is and moves it on.
+fn download_button<'a>(cx: &Ctx<'a>, collection: Collection, key: DownloadKey) -> Element<'a> {
+    let change = |action| Message::ChangeDownload(key, action);
+    let (glyph, on, tip, message) = match cx.downloads.get(key).map(|d| &d.state) {
+        None => {
+            let download = Message::DownloadCollection(collection);
+            (Icon::Download, false, cx.t("menu.download"), download)
+        }
+        Some(DownloadState::Queued | DownloadState::Downloading) => {
+            let tip = cx.t("downloads.in_progress");
+            let follow = Message::Navigate(Route::Downloads);
+            (Icon::LoaderCircle, true, tip, follow)
+        }
+        Some(DownloadState::Paused) => {
+            let tip = cx.t("downloads.resume");
+            (Icon::CirclePlay, true, tip, change(DownloadAction::Resume))
+        }
+        Some(DownloadState::Partial | DownloadState::Failed(_)) => {
+            let tip = cx.t("downloads.retry");
+            (Icon::RefreshCw, true, tip, change(DownloadAction::Resume))
+        }
+        Some(DownloadState::Done) if matches!(key, DownloadKey::Playlist(_)) => {
+            let tip = cx.t("downloads.sync_tip");
+            (
+                Icon::CircleArrowDown,
+                true,
+                tip,
+                change(DownloadAction::Sync),
+            )
+        }
+        Some(DownloadState::Done) => {
+            let shown = Message::Navigate(Route::Downloaded);
+            (Icon::CircleArrowDown, true, cx.t("downloads.done"), shown)
+        }
+    };
+    icon_button_tip(cx, glyph, 22.0, on, tip, Some(message))
+}
+
+/// The entry of the ⋯ menu that undoes a download.
+fn undo_download(cx: &Ctx<'_>, key: DownloadKey) -> Option<(Icon, &'static str, Message)> {
+    let download = cx.downloads.get(key)?;
+    Some(if download.state.is_active() {
+        let cancel = Message::ChangeDownload(key, DownloadAction::Cancel);
+        (Icon::X, cx.t("menu.cancel_download"), cancel)
+    } else {
+        let remove = Message::ChangeDownload(key, DownloadAction::Remove);
+        (Icon::Trash2, cx.t("menu.remove_download"), remove)
+    })
+}
+
 /// What the header of an album, artist or playlist page offers.
 pub struct Actions {
     pub collection: Collection,
@@ -59,7 +119,6 @@ pub struct Actions {
     pub tracks: TrackSource,
     /// In the library; `None` when that is not up to the user (their own playlists).
     pub saved: Option<bool>,
-    pub download: bool,
     pub link: String,
     /// More entries for the ⋯ menu.
     pub more: Vec<(Icon, &'static str, Message)>,
@@ -72,10 +131,11 @@ pub fn actions<'a>(cx: &Ctx<'a>, actions: Actions) -> Element<'a> {
         collection,
         tracks,
         saved,
-        download,
         link,
-        more,
+        mut more,
     } = actions;
+    let download = download_key(&collection);
+    more.extend(download.and_then(|key| undo_download(cx, key)));
     let mut r = row![
         fab(
             cx.pal,
@@ -97,15 +157,8 @@ pub fn actions<'a>(cx: &Ctx<'a>, actions: Actions) -> Element<'a> {
     if let Some(saved) = saved {
         r = r.push(save_button(cx, collection.clone(), saved));
     }
-    if download {
-        r = r.push(icon_button_tip(
-            cx,
-            Icon::Download,
-            22.0,
-            false,
-            cx.t("menu.download"),
-            Some(Message::DownloadCollection(collection)),
-        ));
+    if let Some(key) = download {
+        r = r.push(download_button(cx, collection, key));
     }
     r.push(dropdown(
         container(icon(Icon::Ellipsis, 24.0).color(cx.pal.muted)).center(40),
@@ -186,7 +239,6 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, album: &'a Album) -> Element<'a> {
                         collection: Collection::Album(album.id),
                         tracks: TrackSource::Album(album.id),
                         saved: Some(app.is_saved(&Collection::Album(album.id))),
-                        download: true,
                         link: format!("https://www.deezer.com/album/{}", album.id),
                         more: Vec::new(),
                     },

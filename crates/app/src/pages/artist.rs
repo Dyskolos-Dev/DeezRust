@@ -30,7 +30,6 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, artist: &'a Artist) -> Element<'a> {
             collection: Collection::Artist(artist.id),
             tracks: TrackSource::ArtistTop(artist.id),
             saved: Some(app.is_saved(&Collection::Artist(artist.id))),
-            download: false,
             link: format!("https://www.deezer.com/artist/{}", artist.id),
             more: vec![(
                 Icon::Radio,

@@ -1,11 +1,11 @@
 //! Track rows: number or cover, title and artists, album, ♥, duration and a ⋯ menu.
 use crate::app::{Collection, Ctx, Element, Message, TrackSource};
-use crate::backend::{DownloadTarget, PlayerCommand};
+use crate::backend::{is_episode, DownloadAction, DownloadKey, DownloadTarget, PlayerCommand};
 use crate::route::Route;
 use crate::ui::dialog::PlaylistMsg;
 use crate::ui::style;
 use crate::ui::theme::{layout, radius, size, space, SEMIBOLD};
-use crate::ui::widgets::buttons::{artist_links, heart, link};
+use crate::ui::widgets::buttons::{artist_links, heart, icon_button, link, with_tip};
 use crate::ui::widgets::context_menu::{self, context_menu, dropdown};
 use crate::ui::widgets::cover::art;
 use crate::ui::widgets::format_time;
@@ -30,6 +30,45 @@ pub fn playing_bars<'a>(cx: &Ctx<'a>) -> Element<'a> {
         Icon::AudioLines
     };
     icon(glyph, 16.0).color(cx.pal.accent).into()
+}
+
+/// Where the download of a track is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Copy {
+    None,
+    Pending,
+    Here,
+}
+
+fn copy_of(cx: &Ctx<'_>, track: &Track) -> Copy {
+    if cx.downloads.tracks.contains(&track.id) {
+        Copy::Here
+    } else if cx.downloads.pending.contains(&track.id) {
+        Copy::Pending
+    } else {
+        Copy::None
+    }
+}
+
+/// Downloads a track, or shows that it is there or on its way.
+fn download_button<'a>(cx: &Ctx<'a>, track: &Track) -> Element<'a> {
+    let pal = cx.pal;
+    let mark = |glyph, color, tip| {
+        with_tip(
+            cx,
+            container(icon(glyph, 16.0).color(color)).center(32),
+            tip,
+        )
+    };
+    match copy_of(cx, track) {
+        Copy::Here => mark(Icon::CircleArrowDown, pal.accent, cx.t("downloads.done")),
+        Copy::Pending => mark(Icon::Clock3, pal.faint, cx.t("downloads.queued")),
+        Copy::None => {
+            let message = Message::Download(DownloadTarget::Track(track.clone()));
+            let message = (track.readable && !is_episode(track)).then_some(message);
+            icon_button(pal, Icon::Download, 16.0, false, message).into()
+        }
+    }
 }
 
 /// The menu of a track (right click or ⋯) shown in `source`.
@@ -70,12 +109,26 @@ pub fn track_menu<'a>(cx: &Ctx<'a>, track: &Track, source: &TrackSource) -> Elem
             cx.t("menu.track_mix"),
             Message::PlayCollection(Collection::Mix(MixKind::Track(track.id).id()), false),
         ),
-        context_menu::item(
-            cx,
-            Icon::Download,
-            cx.t("menu.download"),
-            Message::Download(DownloadTarget::Track(track.clone())),
-        ),
+        match copy_of(cx, track) {
+            Copy::None => context_menu::item(
+                cx,
+                Icon::Download,
+                cx.t("menu.download"),
+                Message::Download(DownloadTarget::Track(track.clone())),
+            ),
+            Copy::Pending => context_menu::item(
+                cx,
+                Icon::X,
+                cx.t("menu.cancel_download"),
+                Message::ChangeDownload(DownloadKey::Track(track.id), DownloadAction::Cancel),
+            ),
+            Copy::Here => context_menu::item(
+                cx,
+                Icon::Trash2,
+                cx.t("menu.remove_download"),
+                Message::ChangeDownload(DownloadKey::Track(track.id), DownloadAction::Remove),
+            ),
+        },
         context_menu::item(
             cx,
             Icon::Disc3,
@@ -123,6 +176,8 @@ pub fn track_row<'a>(
     let play = Message::PlayFrom(source.clone(), index);
     let menu_source = source.clone();
     let compact = cx.compact;
+    // Without network, only what was downloaded plays.
+    let available = cx.online || copy_of(cx, track) == Copy::Here;
 
     let number: Element<'a> = if is_current {
         playing_bars(cx)
@@ -142,7 +197,11 @@ pub fn track_row<'a>(
     let mut title_line = row![text(track.title.as_str())
         .size(size::BODY)
         .font(SEMIBOLD)
-        .color(if is_current { pal.accent } else { pal.text })
+        .color(match (is_current, available) {
+            (true, _) => pal.accent,
+            (false, true) => pal.text,
+            (false, false) => pal.faint,
+        })
         .wrapping(text::Wrapping::None)]
     .spacing(space::S)
     .align_y(Alignment::Center);
@@ -207,6 +266,7 @@ pub fn track_row<'a>(
     }
     let favourite = cx.favourites.contains(&track.id);
     content = content
+        .push(download_button(cx, track))
         .push(heart(pal, track, favourite))
         .push(
             container(
@@ -251,6 +311,7 @@ pub fn list_header<'a>(cx: &Ctx<'a>, show_album: bool, show_cover: bool) -> Elem
         r = r.push(container(label("list.album")).width(Length::FillPortion(3)));
     }
     r = r
+        .push(iced::widget::space().width(32))
         .push(iced::widget::space().width(32))
         .push(
             container(icon(Icon::Clock3, 14.0).color(pal.faint))

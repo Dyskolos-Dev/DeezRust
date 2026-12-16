@@ -4,7 +4,7 @@ use crate::app::{App, Ctx, Element, LoginMsg, Message, Session};
 use crate::backend::UpdateStatus;
 use crate::ui::style;
 use crate::ui::theme::{self, radius, size, space, SEMIBOLD};
-use crate::ui::widgets::buttons::{danger, primary, secondary};
+use crate::ui::widgets::buttons::{danger, link, primary, secondary};
 use crate::ui::widgets::controls::{group, segmented, setting_row, slider_row, toggle_row};
 use crate::ui::widgets::cover::art;
 use crate::ui::widgets::icons::{icon, Icon};
@@ -394,8 +394,12 @@ pub fn downloads<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let mut folder_buttons = row![secondary(
         pal,
         Some(Icon::FolderOpen),
-        cx.t("settings.downloads.choose"),
-        Some(Message::PickFolder)
+        cx.t(if app.moving_library {
+            "settings.downloads.moving"
+        } else {
+            "settings.downloads.choose"
+        }),
+        (!app.moving_library).then_some(Message::PickFolder)
     )]
     .spacing(space::S);
     if d.folder.is_some() {
@@ -403,7 +407,7 @@ pub fn downloads<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             pal,
             None,
             cx.t("settings.downloads.default"),
-            Some(s(SettingsMsg::DownloadFolder(None))),
+            (!app.moving_library).then(|| s(SettingsMsg::DownloadFolder(None))),
         ));
     }
     let folder_row = column![
@@ -506,11 +510,8 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         UpdateStatus::Idle => (String::new(), pal.muted),
         UpdateStatus::Checking => (cx.t("updates.checking").to_owned(), pal.muted),
         UpdateStatus::UpToDate => (cx.t("updates.up_to_date").to_owned(), pal.success),
-        UpdateStatus::Available { version, notes } => (
-            cx.i18n.tf(
-                "updates.available",
-                &[("version", version), ("notes", notes)],
-            ),
+        UpdateStatus::Available { version, .. } => (
+            cx.i18n.tf("updates.available", &[("version", version)]),
             pal.accent,
         ),
         UpdateStatus::Downloading { version, progress } => (
@@ -523,13 +524,63 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             ),
             pal.accent,
         ),
-        UpdateStatus::Ready { version } => (
-            cx.i18n.tf("updates.ready", &[("version", version)]),
-            pal.success,
-        ),
+        UpdateStatus::Ready { version, .. } => {
+            let key = if u.auto_install {
+                "updates.ready_on_exit"
+            } else {
+                "updates.ready"
+            };
+            (cx.i18n.tf(key, &[("version", version)]), pal.success)
+        }
         UpdateStatus::Failed(e) => (cx.i18n.tf("updates.failed", &[("error", e)]), pal.danger),
     };
-    let checking = matches!(app.update_status, UpdateStatus::Checking);
+    let busy = matches!(
+        app.update_status,
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+    );
+    let check = |main: bool| {
+        let (glyph, label) = (Some(Icon::RefreshCw), cx.t("updates.check_now"));
+        let message = (!busy).then_some(Message::CheckUpdate);
+        if main {
+            primary(pal, glyph, label, message)
+        } else {
+            secondary(pal, glyph, label, message)
+        }
+    };
+    let next = match &app.update_status {
+        UpdateStatus::Available { .. } => {
+            Some((Icon::Download, "updates.download", Message::DownloadUpdate))
+        }
+        UpdateStatus::Ready { .. } => {
+            Some((Icon::Sparkles, "updates.install", Message::InstallUpdate))
+        }
+        _ => None,
+    };
+    let mut buttons = row![].spacing(space::S);
+    if let Some((glyph, label, message)) = next {
+        let skip = secondary(pal, None, cx.t("updates.skip"), Some(Message::SkipUpdate));
+        buttons = buttons.push(check(false)).push(skip).push(primary(
+            pal,
+            Some(glyph),
+            cx.t(label),
+            Some(message),
+        ));
+    } else {
+        buttons = buttons.push(check(true));
+    }
+    let notes = app
+        .update_offer()
+        .filter(|(_, notes)| !notes.trim().is_empty())
+        .map(|_| {
+            let show = Message::ShowUpdateNotes;
+            link(
+                pal,
+                cx.t("updates.notes"),
+                size::SMALL + 0.5,
+                pal.accent,
+                show,
+            )
+        });
     let version = column![
         text(
             cx.i18n
@@ -538,6 +589,7 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         .size(size::BODY + 0.5)
         .font(SEMIBOLD),
         text(status).size(size::SMALL + 0.5).color(color),
+        notes,
     ]
     .spacing(space::XS)
     .width(Length::Fill);
@@ -546,17 +598,9 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         cx.t("settings.updates.title"),
         vec![
             container(
-                row![
-                    version,
-                    primary(
-                        pal,
-                        Some(Icon::RefreshCw),
-                        cx.t("updates.check_now"),
-                        (!checking).then_some(Message::CheckUpdate)
-                    ),
-                ]
-                .spacing(space::L)
-                .align_y(Alignment::Center),
+                row![version, buttons]
+                    .spacing(space::L)
+                    .align_y(Alignment::Center),
             )
             .padding([space::M, 0.0])
             .into(),
@@ -626,7 +670,7 @@ pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 toggle_row(
                     cx,
                     cx.t("settings.system.start_with_windows"),
-                    None,
+                    Some(cx.t("settings.system.start_with_windows_desc")),
                     y.start_with_windows,
                     Some(|v| s(SettingsMsg::StartWithWindows(v))),
                 ),
@@ -668,6 +712,15 @@ pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 shortcut(cx, "Ctrl + F", cx.t("shortcut.search")),
                 shortcut(cx, "Ctrl + → / ←", cx.t("shortcut.next_previous")),
                 shortcut(cx, "Alt + ← / →", cx.t("shortcut.back_forward")),
+            ],
+        ),
+        group(
+            cx,
+            cx.t("settings.system.global_hotkeys"),
+            vec![
+                shortcut(cx, "Ctrl + Alt + Space", cx.t("shortcut.play_pause")),
+                shortcut(cx, "Ctrl + Alt + → / ←", cx.t("shortcut.next_previous")),
+                shortcut(cx, "Ctrl + Alt + ↑ / ↓", cx.t("shortcut.volume")),
             ],
         ),
     ])

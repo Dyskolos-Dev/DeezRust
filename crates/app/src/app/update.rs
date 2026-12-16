@@ -19,25 +19,27 @@ fn loaded(l: Loaded) -> Message {
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::WindowOpened(id) => {
-                if Some(id) == self.main_window && self.settings.system.start_minimized {
-                    return window::minimize(id, true);
-                }
-                Task::none()
-            }
+            Message::WindowOpened(id) if Some(id) == self.main_window => self.main_opened(id),
+            Message::WindowOpened(_) => Task::none(),
+            Message::CloseRequested(id) => self.close_requested(id),
             Message::WindowClosed(id) => {
                 if Some(id) == self.mini_window {
                     self.mini_window = None;
-                    return self.restore_main();
+                    return self.show_main();
                 }
                 if Some(id) == self.main_window {
-                    // The tray (dz-desktop) will keep DeezRust running; until then closing
-                    // the main window quits.
-                    self.save_now();
-                    return iced::exit();
+                    return self.quit();
                 }
                 Task::none()
             }
+            Message::WindowHandle(hwnd) => {
+                if let Some(desktop) = &mut self.desktop {
+                    desktop.attach(hwnd, &self.settings.system);
+                }
+                self.update_desktop();
+                Task::none()
+            }
+            Message::Desktop(event) => self.on_desktop(event),
             Message::SystemTheme(mode) => {
                 self.system_dark = !matches!(mode, Mode::Light);
                 Task::none()
@@ -54,7 +56,9 @@ impl App {
             Message::SessionRestored(result) => {
                 self.restoring = false;
                 match result {
-                    Ok(Some(user)) => return self.logged_in(user),
+                    Ok(Some(signed_in)) => return self.signed_in(signed_in),
+                    // Lost again: goes on with the downloads.
+                    Err(e) if e.kind == ErrorKind::Network && self.account_pending => {}
                     Ok(None) => self.session = Session::LoggedOut(LoginForm::default()),
                     Err(e) if e.kind == ErrorKind::Network => {
                         self.session = Session::Unreachable(e.text);
@@ -344,8 +348,11 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CancelDownload(id) => {
-                Task::perform(self.backend.cancel_download(id), Message::Done)
+            Message::ChangeDownload(key, action) => {
+                Task::perform(self.backend.change_download(key, action), Message::Done)
+            }
+            Message::PauseDownloads(paused) => {
+                Task::perform(self.backend.pause_downloads(paused), Message::Done)
             }
             Message::CopyLink(link) => {
                 self.toast(ToastKind::Success, self.i18n.t("toast.link_copied"));
@@ -367,6 +374,7 @@ impl App {
                 Task::none()
             }
 
+            Message::Settings(SettingsMsg::DownloadFolder(folder)) => self.move_library(folder),
             Message::Settings(msg) => self.on_settings(msg),
             Message::ScrollCarousel(id, x) => {
                 operation::scroll_by(id, operation::AbsoluteOffset { x, y: 0.0 })
@@ -391,10 +399,36 @@ impl App {
                 )
             }
             Message::UpdateChecked(result) => {
-                self.update_status = match result {
+                // Asked for: show what was found even if it was put off before.
+                self.update_dismissed = None;
+                self.on_update(match result {
                     Ok(status) => status,
                     Err(e) => UpdateStatus::Failed(e.text),
-                };
+                });
+                Task::none()
+            }
+            Message::DownloadUpdate => {
+                self.update_wanted = true;
+                Task::perform(self.backend.download_update(), Message::Done)
+            }
+            Message::InstallUpdate => {
+                self.save_now();
+                Task::perform(self.backend.install_update(), Message::Done)
+            }
+            Message::SkipUpdate => {
+                self.dialog = None;
+                Task::perform(self.backend.skip_update(), Message::Done)
+            }
+            Message::DismissUpdate => {
+                self.update_dismissed = self.update_offer().map(|(v, _)| v.to_owned());
+                Task::none()
+            }
+            Message::ShowUpdateNotes => {
+                self.dialog = Some(Dialog::UpdateNotes);
+                Task::none()
+            }
+            Message::CloseDialog => {
+                self.dialog = None;
                 Task::none()
             }
             Message::PickFolder => Task::perform(
@@ -407,9 +441,25 @@ impl App {
                 Message::FolderPicked,
             ),
             Message::FolderPicked(folder) => match folder {
-                Some(folder) => self.on_settings(SettingsMsg::DownloadFolder(Some(folder))),
+                Some(folder) => self.move_library(Some(folder)),
                 None => Task::none(),
             },
+            Message::LibraryMoved(folder, result) => {
+                self.moving_library = false;
+                match result {
+                    Ok(()) => {
+                        self.toast(ToastKind::Success, self.i18n.t("toast.library_moved"));
+                        let settings = self.on_settings(SettingsMsg::DownloadFolder(folder));
+                        // Before anything goes wrong: the library is no longer where it was.
+                        self.save_now();
+                        settings
+                    }
+                    Err(e) => {
+                        self.error(e);
+                        Task::none()
+                    }
+                }
+            }
             Message::ConfirmClearOffline(ask) => {
                 self.confirm_clear = ask;
                 Task::none()
@@ -424,7 +474,7 @@ impl App {
             Message::OfflineCleared(result) => {
                 match result {
                     Ok(()) => {
-                        self.library.offline = Loadable::Loaded(Vec::new());
+                        self.library.offline = Loadable::Loaded(OfflineLibrary::default());
                         self.toast(ToastKind::Success, self.i18n.t("toast.offline_cleared"));
                     }
                     Err(e) => self.error(e),
@@ -434,7 +484,7 @@ impl App {
         }
     }
 
-    fn player(&mut self, command: PlayerCommand) -> Task<Message> {
+    pub(super) fn player(&mut self, command: PlayerCommand) -> Task<Message> {
         Task::perform(self.backend.player(command), Message::Done)
     }
 
@@ -452,7 +502,7 @@ impl App {
             }
             TrackSource::Favourites => library.favourites.get()?,
             TrackSource::History => library.history.get()?,
-            TrackSource::Offline => library.offline.get()?,
+            TrackSource::Offline => &library.offline.get()?.tracks,
             TrackSource::Search => &self.search.results.as_ref()?.get()?.tracks,
             TrackSource::Queue => &self.playback.queue,
         };
@@ -702,7 +752,7 @@ impl App {
         operation::focus(crate::ui::dialog::NAME_INPUT)
     }
 
-    fn set_volume(&mut self, volume: f32) -> Task<Message> {
+    pub(super) fn set_volume(&mut self, volume: f32) -> Task<Message> {
         let volume = volume.clamp(0.0, 1.0);
         self.playback.volume = volume;
         self.settings.audio.volume = volume;
@@ -724,18 +774,11 @@ impl App {
         }
     }
 
-    fn restore_main(&mut self) -> Task<Message> {
-        match self.main_window {
-            Some(main) => Task::batch([window::minimize(main, false), window::gain_focus(main)]),
-            None => Task::none(),
-        }
-    }
-
     fn toggle_mini(&mut self) -> Task<Message> {
         match self.mini_window {
             Some(mini) => {
                 self.mini_window = None;
-                Task::batch([window::close(mini), self.restore_main()])
+                Task::batch([window::close(mini), self.show_main()])
             }
             None => {
                 let (mini, open) = window::open(mini_window_settings());
@@ -822,8 +865,7 @@ impl App {
     }
 
     fn on_settings(&mut self, msg: SettingsMsg) -> Task<Message> {
-        let device_before = self.settings.audio.output_device.clone();
-        let language_before = self.settings.language;
+        let before = self.settings.clone();
         settings::apply(&mut self.settings, msg);
         self.mark_dirty();
         self.accent_input
@@ -832,12 +874,12 @@ impl App {
             self.backend.apply_settings(self.settings.clone()),
             Message::Done,
         )];
-        if self.settings.audio.output_device != device_before {
+        if self.settings.audio.output_device != before.audio.output_device {
             tasks.push(self.player(PlayerCommand::SetOutputDevice(
                 self.settings.audio.output_device.clone(),
             )));
         }
-        if self.settings.language != language_before {
+        if self.settings.language != before.language {
             self.i18n = I18n::new(Lang::resolve(self.settings.language));
             // Section titles come from the backend in the account's language: refetch them.
             self.home = Loadable::Loading;
@@ -849,6 +891,13 @@ impl App {
             tasks.push(Task::perform(self.backend.explore(), |r| {
                 loaded(Loaded::Explore(r))
             }));
+        }
+        if let Some(desktop) = &mut self.desktop {
+            let problems = desktop.apply(&before, &self.settings, self.i18n);
+            for problem in problems {
+                self.toast(ToastKind::Error, problem);
+            }
+            self.update_desktop();
         }
         Task::batch(tasks)
     }
@@ -897,7 +946,7 @@ impl App {
                 form.window = false;
                 match result {
                     Ok(Some(user)) => {
-                        let main = self.restore_main();
+                        let main = self.show_main();
                         return Task::batch([self.logged_in(user), main]);
                     }
                     Ok(None) => {}
@@ -932,6 +981,7 @@ impl App {
     /// Back to the login screen, forgetting what belongs to the account.
     fn signed_out(&mut self, form: LoginForm) {
         self.session = Session::LoggedOut(form);
+        self.account_pending = false;
         self.history = History::default();
         self.home = Loadable::Loading;
         self.explore = Loadable::Loading;
@@ -945,8 +995,14 @@ impl App {
         self.own_playlists.clear();
     }
 
-    fn logged_in(&mut self, user: User) -> Task<Message> {
+    pub(super) fn logged_in(&mut self, user: User) -> Task<Message> {
         self.session = Session::LoggedIn(user);
+        let account = self.load_account();
+        Task::batch([account, self.enter_page()])
+    }
+
+    /// What every page needs to know of the library.
+    pub(super) fn load_account(&self) -> Task<Message> {
         let b = &self.backend;
         Task::batch([
             Task::perform(b.favourite_tracks(), |r| loaded(Loaded::Favourites(r))),
@@ -954,12 +1010,11 @@ impl App {
             // Their pages show whether they are in the library.
             Task::perform(b.library_albums(), |r| loaded(Loaded::Albums(r))),
             Task::perform(b.library_artists(), |r| loaded(Loaded::Artists(r))),
-            self.enter_page(),
         ])
     }
 
     /// Loads what the current page needs and scrolls it to the top.
-    fn enter_page(&mut self) -> Task<Message> {
+    pub(super) fn enter_page(&mut self) -> Task<Message> {
         self.scroll = 0.0;
         let b = self.backend.clone();
         let load = match self.history.current().clone() {
@@ -1006,7 +1061,7 @@ impl App {
                     loaded(Loaded::Channel(target.clone(), r))
                 })
             }
-            Route::Downloaded => Task::perform(b.offline_tracks(), |r| loaded(Loaded::Offline(r))),
+            Route::Downloaded => self.fetch_offline(),
             Route::Search => operation::focus(SEARCH_INPUT),
             Route::Settings => Task::perform(b.output_devices(), |r| loaded(Loaded::Devices(r))),
             _ => Task::none(),
@@ -1084,87 +1139,13 @@ impl App {
 
     fn on_backend(&mut self, event: BackendEvent) -> Task<Message> {
         match event {
-            BackendEvent::Player(event) => match event {
-                PlayerEvent::TrackChanged(track) => {
-                    let changed =
-                        track.as_ref().map(|t| t.id) != self.playback.track.as_ref().map(|t| t.id);
-                    let picture = track
-                        .as_ref()
-                        // Whole, for the accent colour, even when no view shows it so.
-                        .map(|t| {
-                            self.images
-                                .want(&self.backend, &t.album.cover, Detail::Full)
-                        })
-                        .unwrap_or_else(Task::none);
-                    self.playback.track = track.map(|t| *t);
-                    if changed {
-                        self.lyric_line = None;
-                        return Task::batch([picture, self.fetch_lyrics()]);
-                    }
-                    picture
-                }
-                PlayerEvent::Playing(playing) => {
-                    self.playback.playing = playing;
-                    Task::none()
-                }
-                PlayerEvent::Position {
-                    position_ms,
-                    duration_ms,
-                } => {
-                    self.playback.position_ms = position_ms;
-                    self.playback.duration_ms = duration_ms;
-                    self.follow_lyrics()
-                }
-                PlayerEvent::Queue { tracks, index } => {
-                    self.playback.queue = tracks;
-                    self.playback.index = index;
-                    Task::none()
-                }
-                PlayerEvent::Volume(volume) => {
-                    self.playback.volume = volume;
-                    Task::none()
-                }
-                PlayerEvent::Shuffle(on) => {
-                    self.playback.shuffle = on;
-                    Task::none()
-                }
-                PlayerEvent::Repeat(mode) => {
-                    self.playback.repeat = mode;
-                    Task::none()
-                }
-                PlayerEvent::Error(e) => {
-                    self.toast(ToastKind::Error, e);
-                    Task::none()
-                }
-            },
-            BackendEvent::Downloads(list) => {
-                let finished = list.iter().any(|d| {
-                    d.state == crate::backend::DownloadState::Done
-                        && self
-                            .downloads
-                            .iter()
-                            .any(|o| o.id == d.id && o.state != crate::backend::DownloadState::Done)
-                });
-                self.downloads = list;
-                if finished && *self.history.current() == Route::Downloaded {
-                    return Task::perform(self.backend.offline_tracks(), |r| {
-                        loaded(Loaded::Offline(r))
-                    });
-                }
-                Task::none()
+            BackendEvent::Player(event) => {
+                let task = self.on_player(event);
+                self.update_desktop();
+                task
             }
-            BackendEvent::Online(online) => {
-                let back = online && !self.online;
-                self.online = online;
-                if !back {
-                    return Task::none();
-                }
-                self.images.retry();
-                if self.page_is(Status::Failed) && matches!(self.session, Session::LoggedIn(_)) {
-                    return self.enter_page();
-                }
-                Task::none()
-            }
+            BackendEvent::Downloads(downloads) => self.on_downloads(downloads),
+            BackendEvent::Online(online) => self.on_online(online),
             BackendEvent::SignedOut(reason) => {
                 if !matches!(self.session, Session::LoggedIn(_)) {
                     return Task::none();
@@ -1178,7 +1159,64 @@ impl App {
                 Task::none()
             }
             BackendEvent::Update(status) => {
-                self.update_status = status;
+                self.on_update(status);
+                Task::none()
+            }
+            BackendEvent::Quit => self.quit(),
+        }
+    }
+
+    fn on_player(&mut self, event: PlayerEvent) -> Task<Message> {
+        match event {
+            PlayerEvent::TrackChanged(track) => {
+                let changed =
+                    track.as_ref().map(|t| t.id) != self.playback.track.as_ref().map(|t| t.id);
+                let picture = track
+                    .as_ref()
+                    // Whole, for the accent colour, even when no view shows it so.
+                    .map(|t| {
+                        self.images
+                            .want(&self.backend, &t.album.cover, Detail::Full)
+                    })
+                    .unwrap_or_else(Task::none);
+                self.playback.track = track.map(|t| *t);
+                if changed {
+                    self.lyric_line = None;
+                    return Task::batch([picture, self.fetch_lyrics()]);
+                }
+                picture
+            }
+            PlayerEvent::Playing(playing) => {
+                self.playback.playing = playing;
+                Task::none()
+            }
+            PlayerEvent::Position {
+                position_ms,
+                duration_ms,
+            } => {
+                self.playback.position_ms = position_ms;
+                self.playback.duration_ms = duration_ms;
+                self.follow_lyrics()
+            }
+            PlayerEvent::Queue { tracks, index } => {
+                self.playback.queue = tracks;
+                self.playback.index = index;
+                Task::none()
+            }
+            PlayerEvent::Volume(volume) => {
+                self.playback.volume = volume;
+                Task::none()
+            }
+            PlayerEvent::Shuffle(on) => {
+                self.playback.shuffle = on;
+                Task::none()
+            }
+            PlayerEvent::Repeat(mode) => {
+                self.playback.repeat = mode;
+                Task::none()
+            }
+            PlayerEvent::Error(e) => {
+                self.toast(ToastKind::Error, e);
                 Task::none()
             }
         }

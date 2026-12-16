@@ -1,15 +1,20 @@
-//! Application state, messages and the iced entry point. `update` lives in [`update`], the
-//! window layouts in [`crate::ui::shell`] and [`crate::ui::mini`].
+//! Application state, messages and the iced entry point. `update` lives in [`update`], what
+//! concerns the windows, the desktop, the network and updates in [`system`], the window layouts
+//! in [`crate::ui::shell`] and [`crate::ui::mini`].
+mod system;
 mod update;
 
 pub use update::item_picture;
 
 use crate::backend::{
-    BackendError, BackendEvent, BackendHandle, BackendResult, DownloadItem, DownloadTarget,
-    ErrorKind, LibraryItem, PlayerCommand, RepeatMode, RgbaImage, UpdateStatus,
+    BackendError, BackendEvent, BackendHandle, BackendResult, DownloadAction, DownloadKey,
+    DownloadTarget, Downloads, ErrorKind, LibraryItem, OfflineLibrary, PlayerCommand, RepeatMode,
+    RgbaImage, SignedIn, UpdateStatus,
 };
+use crate::desktop::Desktop;
 use crate::i18n::{I18n, Lang};
 use crate::images::{self, Detail, Images};
+use crate::instance::Instance;
 use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
@@ -20,7 +25,9 @@ use dz_core::{
     Album, Artist, Id, Lyrics, Picture, Playlist, Podcast, SearchResults, Section, Settings, Track,
     User,
 };
-use iced::{keyboard, system, theme::Mode, time, window, Color, Size, Subscription, Task, Theme};
+use dz_desktop::DesktopEvent;
+use iced::{keyboard, theme::Mode, time, window, Color, Size, Subscription, Task, Theme};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,10 +35,24 @@ use std::time::{Duration, Instant};
 
 pub type Element<'a> = iced::Element<'a, Message>;
 
-/// Runs DeezRust until its main window closes.
-pub fn run(backend: BackendHandle, settings: Settings) -> iced::Result {
+/// Runs DeezRust until the user quits. `minimized`: starts out of the way, in the notification
+/// area when closing goes there too.
+pub fn run(
+    backend: BackendHandle,
+    settings: Settings,
+    instance: Instance,
+    minimized: bool,
+) -> iced::Result {
+    let instance = Cell::new(Some(instance));
     iced::daemon(
-        move || App::boot(backend.clone(), settings.clone(), true),
+        move || {
+            App::boot(
+                backend.clone(),
+                settings.clone(),
+                instance.take(),
+                minimized,
+            )
+        },
         App::update,
         App::view,
     )
@@ -195,7 +216,7 @@ pub struct Library {
     pub artists: Loadable<Vec<Artist>>,
     pub podcasts: Loadable<Vec<Podcast>>,
     pub history: Loadable<Vec<Track>>,
-    pub offline: Loadable<Vec<Track>>,
+    pub offline: Loadable<OfflineLibrary>,
 }
 
 impl Default for Library {
@@ -252,7 +273,7 @@ pub enum Loaded {
     Podcasts(BackendResult<Vec<Podcast>>),
     History(BackendResult<Vec<Track>>),
     Channel(String, BackendResult<Vec<Section>>),
-    Offline(BackendResult<Vec<Track>>),
+    Offline(BackendResult<OfflineLibrary>),
     Lyrics(Id, BackendResult<Option<Lyrics>>),
     Devices(BackendResult<Vec<String>>),
     Search(u64, BackendResult<SearchResults>),
@@ -275,7 +296,13 @@ pub enum LoginMsg {
 pub enum Message {
     // Windows and system.
     WindowOpened(window::Id),
+    /// The user asks to close a window.
+    CloseRequested(window::Id),
     WindowClosed(window::Id),
+    /// The native handle of the main window.
+    WindowHandle(isize),
+    /// From the tray, the media keys, a shortcut, or DeezRust started again.
+    Desktop(DesktopEvent),
     SystemTheme(Mode),
     Key(keyboard::Event),
     Tick(Instant),
@@ -284,7 +311,7 @@ pub enum Message {
 
     // Backend.
     Backend(BackendEvent),
-    SessionRestored(BackendResult<Option<User>>),
+    SessionRestored(BackendResult<Option<SignedIn>>),
     /// Deezer could not be reached at start: try again.
     RetrySession,
     Login(LoginMsg),
@@ -334,7 +361,9 @@ pub enum Message {
     Download(DownloadTarget),
     DownloadCollection(Collection),
     DownloadQueued(BackendResult<()>),
-    CancelDownload(u64),
+    ChangeDownload(DownloadKey, DownloadAction),
+    /// Pauses every download, or lets them go on.
+    PauseDownloads(bool),
     CopyLink(String),
     Done(BackendResult<()>),
 
@@ -352,7 +381,17 @@ pub enum Message {
     CheckUpdate,
     UpdateChecked(BackendResult<UpdateStatus>),
     PickFolder,
+    /// Where the user wants the offline library; `None` when they gave up choosing.
     FolderPicked(Option<PathBuf>),
+    /// The offline library is in this folder now (`None`: the default one).
+    LibraryMoved(Option<PathBuf>, BackendResult<()>),
+    DownloadUpdate,
+    InstallUpdate,
+    SkipUpdate,
+    /// Not now: the banner goes until the next version or the next start.
+    DismissUpdate,
+    ShowUpdateNotes,
+    CloseDialog,
     /// Ask before clearing the offline library (true), or give up (false).
     ConfirmClearOffline(bool),
     ClearOffline,
@@ -369,13 +408,23 @@ pub struct App {
     pub accent_input: String,
     pub i18n: I18n,
     pub system_dark: bool,
+    /// What is outside the windows (off in tests).
+    pub desktop: Option<Desktop>,
+    /// There is a tray icon to bring the main window back with.
+    pub tray: bool,
+    /// Minimize the main window as it opens.
+    pub minimized: bool,
     pub main_window: Option<window::Id>,
+    /// The main window is hidden: only the tray shows DeezRust.
+    pub main_hidden: bool,
     pub mini_window: Option<window::Id>,
     pub session: Session,
     /// The saved session is being tried.
     pub restoring: bool,
     /// Deezer can be reached.
     pub online: bool,
+    /// Started without network: the account is only what was kept of it.
+    pub account_pending: bool,
     pub history: History,
     /// How far down the page is scrolled.
     pub scroll: f32,
@@ -396,8 +445,14 @@ pub struct App {
     pub panel: Option<Panel>,
     pub lyrics: HashMap<Id, Loadable<Option<Lyrics>>>,
     pub lyric_line: Option<usize>,
-    pub downloads: Vec<DownloadItem>,
+    pub downloads: Downloads,
+    /// The offline library is moving to another folder.
+    pub moving_library: bool,
     pub update_status: UpdateStatus,
+    /// The version whose banner the user closed.
+    pub update_dismissed: Option<String>,
+    /// The user asked for the download of the update: show how it goes.
+    pub update_wanted: bool,
     pub devices: Loadable<Vec<String>>,
     pub images: Images,
     pub toasts: Vec<Toast>,
@@ -421,6 +476,9 @@ pub struct Ctx<'a> {
     pub phase: f32,
     pub favourites: &'a HashSet<Id>,
     pub own_playlists: &'a HashSet<Id>,
+    pub downloads: &'a Downloads,
+    /// Deezer can be reached; otherwise only downloads play.
+    pub online: bool,
     /// How far down the page is scrolled: long lists only build what is near.
     pub scroll: f32,
     pub current: Option<Id>,
@@ -458,11 +516,16 @@ impl App {
             settings,
             settings_dirty: None,
             system_dark: true,
+            desktop: None,
+            tray: false,
+            minimized: false,
             main_window: None,
+            main_hidden: false,
             mini_window: None,
             session: Session::Restoring,
             restoring: true,
             online: true,
+            account_pending: false,
             history: History::default(),
             scroll: 0.0,
             dialog: None,
@@ -481,8 +544,11 @@ impl App {
             panel: None,
             lyrics: HashMap::new(),
             lyric_line: None,
-            downloads: Vec::new(),
+            downloads: Downloads::default(),
+            moving_library: false,
             update_status: UpdateStatus::Idle,
+            update_dismissed: None,
+            update_wanted: false,
             devices: Loadable::Loading,
             images: Images::default(),
             toasts: Vec::new(),
@@ -494,13 +560,20 @@ impl App {
         }
     }
 
-    pub fn boot(
+    fn boot(
         backend: BackendHandle,
         settings: Settings,
-        persist: bool,
+        instance: Option<Instance>,
+        minimized: bool,
     ) -> (Self, Task<Message>) {
-        let mut app = Self::new(backend, settings, persist);
-        let (main, open) = window::open(main_window_settings());
+        let mut app = Self::new(backend, settings, true);
+        let desktop = app.start_desktop(instance);
+        app.main_hidden = minimized && app.closes_to_tray();
+        app.minimized = minimized && !app.main_hidden;
+        let (main, open) = window::open(window::Settings {
+            visible: !app.main_hidden,
+            ..main_window_settings()
+        });
         app.main_window = Some(main);
         let restore = Task::perform(app.backend.restore_session(), Message::SessionRestored);
         let apply = Task::perform(
@@ -510,11 +583,12 @@ impl App {
         let devices = Task::perform(app.backend.output_devices(), |r| {
             Message::Loaded(Box::new(Loaded::Devices(r)))
         });
-        let system_theme = system::theme().map(Message::SystemTheme);
+        let system_theme = iced::system::theme().map(Message::SystemTheme);
         (
             app,
             Task::batch([
                 open.map(Message::WindowOpened),
+                desktop,
                 restore,
                 apply,
                 devices,
@@ -573,6 +647,8 @@ impl App {
             phase: self.phase,
             favourites: &self.favourite_ids,
             own_playlists: &self.own_playlists,
+            downloads: &self.downloads,
+            online: self.online,
             scroll: self.scroll,
             current: self.playback.track.as_ref().map(|t| t.id),
             playing: self.playback.playing,
@@ -597,7 +673,7 @@ impl App {
 
     /// Something is still loading and should pulse.
     fn animating(&self) -> bool {
-        if !self.settings.appearance.animations {
+        if !self.settings.appearance.animations || self.main_hidden {
             return false;
         }
         self.page_is(Status::Loading) || self.playback.playing
@@ -637,8 +713,9 @@ impl App {
         let mut subs = vec![
             Subscription::run_with(self.backend.clone(), |b| b.events()).map(Message::Backend),
             keyboard::listen().map(Message::Key),
+            window::close_requests().map(Message::CloseRequested),
             window::close_events().map(Message::WindowClosed),
-            system::theme_changes().map(Message::SystemTheme),
+            iced::system::theme_changes().map(Message::SystemTheme),
         ];
         let tick = if self.animating() {
             Some(Duration::from_millis(80))
@@ -684,6 +761,8 @@ pub fn main_window_settings() -> window::Settings {
     window::Settings {
         size: Size::new(1320.0, 840.0),
         min_size: Some(Size::new(960.0, 620.0)),
+        // [`Message::CloseRequested`] decides.
+        exit_on_close_request: false,
         ..window::Settings::default()
     }
 }

@@ -1,4 +1,5 @@
-//! Dialogs over the main window: pick a playlist, name one, confirm its removal.
+//! Dialogs over the main window: pick a playlist, name one, confirm its removal, read what an
+//! update brings.
 use crate::app::{App, Ctx, Element, Message, TrackSource};
 use crate::backend::BackendResult;
 use crate::ui::style;
@@ -33,6 +34,8 @@ pub enum Dialog {
         title: String,
         busy: bool,
     },
+    /// The release notes of the update on offer.
+    UpdateNotes,
 }
 
 /// What happens to the user's playlists.
@@ -71,6 +74,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
         Dialog::PickPlaylist(tracks) => {
             (cx.t("playlist.add_title"), add_to_playlist(app, cx, tracks))
         }
+        Dialog::UpdateNotes => (cx.t("updates.notes"), update_notes(app, cx)),
         Dialog::Name {
             id, title, busy, ..
         } => {
@@ -84,7 +88,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
     };
     let head = row![
         text(title).size(size::H3).font(BOLD).width(Length::Fill),
-        icon_button(pal, Icon::X, 16.0, false, Some(send(PlaylistMsg::Close))),
+        icon_button(pal, Icon::X, 16.0, false, Some(Message::CloseDialog)),
     ]
     .align_y(Alignment::Center);
     let card = container(column![head, body].spacing(space::L))
@@ -101,8 +105,48 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
                 .center(Length::Fill)
                 .style(style::filled(dim, 0.0)),
         )
-        .on_press(send(PlaylistMsg::Close)),
+        .on_press(Message::CloseDialog),
     )
+}
+
+/// Release notes are Markdown: the marks that only make sense once rendered go.
+fn plain(notes: &str) -> String {
+    let lines = notes.lines().map(|line| {
+        let line = line.trim_end();
+        let line = match line.trim_start_matches('#') {
+            heading if heading.len() < line.len() => heading.trim_start(),
+            _ => line,
+        };
+        let text = line.trim_start();
+        let indent = &line[..line.len() - text.len()];
+        match text.strip_prefix("- ").or_else(|| text.strip_prefix("* ")) {
+            Some(item) => format!("{indent}• {item}"),
+            None => line.to_owned(),
+        }
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
+    text.replace("**", "").replace('`', "").trim().to_owned()
+}
+
+fn update_notes<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let (version, notes) = app.update_offer().unwrap_or_default();
+    let heading = cx.i18n.tf("updates.current", &[("version", version)]);
+    column![
+        text(heading).size(size::LEAD).font(SEMIBOLD),
+        container(
+            scrollable(
+                text(plain(notes))
+                    .size(size::BODY)
+                    .color(cx.pal.muted)
+                    .width(Length::Fill)
+            )
+            .direction(style::slim())
+            .style(style::scroll(cx.pal)),
+        )
+        .max_height(420),
+    ]
+    .spacing(space::M)
+    .into()
 }
 
 fn entry<'a>(
@@ -201,4 +245,14 @@ fn delete<'a>(cx: &Ctx<'a>, title: &str, busy: bool) -> Element<'a> {
     ]
     .spacing(space::L)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn notes_read_without_their_markdown() {
+        let notes = "## New\n- **Lyrics** in `mini`\n  * nested\n\n#1 in charts\n";
+        let expected = "New\n• Lyrics in mini\n  • nested\n\n1 in charts";
+        assert_eq!(super::plain(notes), expected);
+    }
 }
