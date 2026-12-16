@@ -80,13 +80,13 @@ cargo test --workspace
 
 ### Discord
 
-L'affichage sur Discord reste inactif tant que DeezRust n'a pas d'identifiant d'application :
+DeezRust utilise sa propre application Discord (`DISCORD_APP_ID` dans
+`crates/desktop/src/discord.rs`) : rien à configurer, il suffit que Discord soit ouvert. Tout se
+règle dans *Réglages › Discord* (activer, afficher en pause, pochette, bouton « Écouter sur Deezer »).
 
-1. créez une application sur <https://discord.com/developers/applications>. Son nom est celui que
-   Discord affiche après « Écoute » ;
-2. copiez son **Application ID** ;
-3. mettez-le dans la constante `DISCORD_APP_ID` de `crates/desktop/src/discord.rs`, puis
-   recompilez.
+Pour utiliser une autre application, créez-la sur <https://discord.com/developers/applications>
+(son nom est celui que Discord affiche après « Écoute »), mettez son **Application ID** dans
+`DISCORD_APP_ID`, puis recompilez.
 
 ### Publier une version
 
