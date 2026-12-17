@@ -523,6 +523,10 @@ pub struct App {
     pub last_tick: Option<Instant>,
     /// The listening statistics: the track followed, and the report « Mes stats » shows.
     pub stats: Stats,
+    /// The queue comes from Flow (or one of its moods): its cover drifts while it plays.
+    pub flow_queue: bool,
+    /// How far Flow's waves have drifted, in seconds (see [`crate::ui::brand::flow_drift`]).
+    pub flow_drift: f32,
 }
 
 /// What views need besides their data: colours, strings, images and a few flags.
@@ -534,6 +538,8 @@ pub struct Ctx<'a> {
     pub compact: bool,
     pub animations: bool,
     pub phase: f32,
+    /// See [`App::flow_drift`].
+    pub flow_drift: f32,
     pub favourites: &'a HashSet<Id>,
     pub own_playlists: &'a HashSet<Id>,
     pub downloads: &'a Downloads,
@@ -628,6 +634,8 @@ impl App {
             phase: 0.0,
             last_tick: None,
             stats: Stats::new(persist),
+            flow_queue: false,
+            flow_drift: 0.0,
         }
     }
 
@@ -717,6 +725,7 @@ impl App {
             compact: self.settings.appearance.compact_lists,
             animations: self.settings.appearance.animations,
             phase: self.phase,
+            flow_drift: self.flow_drift,
             favourites: &self.favourite_ids,
             own_playlists: &self.own_playlists,
             downloads: &self.downloads,

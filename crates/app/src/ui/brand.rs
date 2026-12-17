@@ -7,6 +7,7 @@ use crate::ui::theme::{size, Pal, BOLD};
 use crate::ui::widgets::buttons::link;
 use crate::ui::widgets::icons::{solid, Solid};
 pub use dz_core::settings::AppIcon;
+use iced::widget::image::Handle as FlowArt;
 use iced::widget::{column, container, row, svg, text};
 use iced::{window, Alignment, Color, Element, Length, Task};
 
@@ -153,6 +154,95 @@ pub fn cover_placeholder<'a>(pal: Pal, side: f32, radius: f32) -> Element<'a, Me
         .into()
 }
 
+/// Flow's name, as its cover writes it (a brand name: it is not translated).
+pub const FLOW: &str = "Flow";
+
+/// A PNG of the brand, decoded (once: callers keep the handle, so the GPU gets it once too).
+/// Decoded here rather than by the renderer, which would show nothing on its first frames.
+fn decoded(png: &'static [u8]) -> FlowArt {
+    match image::load_from_memory_with_format(png, image::ImageFormat::Png) {
+        Ok(picture) => {
+            let rgba = picture.into_rgba8();
+            let (width, height) = rgba.dimensions();
+            FlowArt::from_rgba(width, height, rgba.into_raw())
+        }
+        // Ruled out by a test.
+        Err(_) => FlowArt::from_bytes(png),
+    }
+}
+
+/// Flow's cover, as `gen_brand` draws it.
+mod flow_png {
+    pub const SMALL: &[u8] =
+        include_bytes!("../../../../assets/brand/generated/flow-small-128.png");
+    pub const BASE: &[u8] = include_bytes!("../../../../assets/brand/generated/flow-base.png");
+    pub const WAVES: &[u8] = include_bytes!("../../../../assets/brand/generated/flow-waves.png");
+}
+
+/// Up to this side, Flow's cover is the bold drawing, without its name.
+const FLOW_SMALL: f32 = 72.0;
+/// The layers' pixels per unit of the cover (a cover is 100 units, 512 px).
+const FLOW_SCALE: f32 = 5.12;
+/// Pixels per unit across the strip of waves, squeezed to fit the GPU atlas (see `gen_brand`).
+const FLOW_STRIP_SCALE: f32 = 3.4;
+/// The waves repeat every this many units (see `gen_brand`).
+const FLOW_PERIOD: f32 = 200.0;
+/// How fast the waves drift while Flow plays, in units a second: a whole period in a little over
+/// a minute, slow enough to be felt rather than watched.
+const FLOW_SPEED: f32 = 3.0;
+
+/// How far the waves have drifted after `drift` seconds of Flow playing, plus `elapsed` more;
+/// it loops, so it never grows.
+pub fn flow_drift(drift: f32, elapsed: f32) -> f32 {
+    (drift + elapsed) % (FLOW_PERIOD / FLOW_SPEED)
+}
+
+/// Flow's cover, `side` pixels square with corners of `radius`, its waves `drift` seconds along
+/// (see [`flow_drift`]; 0 when it has not played): a warm gradient crossed by silky ribbons,
+/// with "Flow" written on it once there is room to read it. Small, it is a bolder drawing that
+/// stays still.
+pub fn flow_cover<'a>(side: f32, radius: f32, drift: f32) -> Element<'a, Message> {
+    use iced::widget::image;
+    use std::sync::LazyLock;
+    static SMALL: LazyLock<FlowArt> = LazyLock::new(|| decoded(flow_png::SMALL));
+    static BASE: LazyLock<FlowArt> = LazyLock::new(|| decoded(flow_png::BASE));
+    static WAVES: LazyLock<FlowArt> = LazyLock::new(|| decoded(flow_png::WAVES));
+
+    let layer = |handle: &FlowArt| {
+        image(handle.clone())
+            .width(side)
+            .height(side)
+            .content_fit(iced::ContentFit::Cover)
+            .border_radius(radius)
+    };
+    if side <= FLOW_SMALL {
+        return layer(&SMALL).into();
+    }
+    // A window a square wide on the strip of waves, `drift` along it, stretched back to square.
+    let along = (flow_drift(drift, 0.0) * FLOW_SPEED * FLOW_STRIP_SCALE) as u32;
+    let waves = layer(&WAVES)
+        .crop(iced::Rectangle {
+            x: along,
+            y: 0,
+            width: (100.0 * FLOW_STRIP_SCALE) as u32,
+            height: (100.0 * FLOW_SCALE) as u32,
+        })
+        .content_fit(iced::ContentFit::Fill);
+    let name = container(
+        text(FLOW)
+            .size(side * 0.2)
+            .font(BOLD)
+            .color(Color::WHITE)
+            .wrapping(text::Wrapping::None),
+    )
+    .width(side)
+    .height(side)
+    .align_x(Alignment::Start)
+    .align_y(Alignment::End)
+    .padding([side * 0.055, side * 0.085]);
+    iced::widget::stack![layer(&BASE), waves, name].into()
+}
+
 /// The window icon of a flavour (`None` if the embedded PNG cannot be read, which a test rules
 /// out).
 pub fn window_icon(icon: AppIcon) -> Option<window::Icon> {
@@ -182,6 +272,57 @@ mod tests {
             assert!(dz_desktop::tray::png_to_rgba(tray_png(icon)).is_some());
             assert!(!svg_bytes(icon).is_empty());
         }
+    }
+
+    #[test]
+    fn flow_cover_layers_decode_and_the_waves_loop() {
+        let png = |bytes| {
+            image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+                .unwrap()
+                .into_rgba8()
+        };
+        let square = (100.0 * FLOW_SCALE) as u32;
+        assert_eq!(png(flow_png::SMALL).dimensions(), (128, 128));
+        assert_eq!(png(flow_png::BASE).dimensions(), (square, square));
+        let waves = png(flow_png::WAVES);
+        let period = (FLOW_PERIOD * FLOW_STRIP_SCALE) as u32;
+        let window = (100.0 * FLOW_STRIP_SCALE) as u32;
+        // A square past one period, so every window the drift opens is inside the strip; and no
+        // wider than the GPU atlas takes.
+        assert_eq!(waves.dimensions(), (period + window, square));
+        assert!(waves.width() <= 1024);
+        let along = |seconds| (flow_drift(seconds, 0.0) * FLOW_SPEED * FLOW_STRIP_SCALE) as u32;
+        assert!(along(1.0e6) + window <= waves.width());
+        // The strip repeats: the window one period along is the same as the first, so the loop
+        // has no seam (rounding apart).
+        // Premultiplied: the colour of a nearly clear pixel means little.
+        let premultiplied = |x, y| {
+            let [r, g, b, a] = waves.get_pixel(x, y).0;
+            [r, g, b]
+                .map(|c| u32::from(c) * u32::from(a) / 255)
+                .into_iter()
+                .chain([u32::from(a)])
+        };
+        let mut worst = (0, 0, 0);
+        for y in (0..square).step_by(3) {
+            for x in (0..window).step_by(3) {
+                for (a, b) in premultiplied(x, y).zip(premultiplied(x + period, y)) {
+                    if a.abs_diff(b) > worst.0 {
+                        worst = (a.abs_diff(b), x, y);
+                    }
+                }
+            }
+        }
+        assert!(worst.0 <= 4, "seam: {worst:?}");
+        // And there are waves on it.
+        assert!(waves.pixels().filter(|p| p.0[3] > 40).count() > (window * square / 20) as usize);
+    }
+
+    #[test]
+    fn flow_drift_loops() {
+        let lap = FLOW_PERIOD / FLOW_SPEED;
+        assert!((flow_drift(lap - 1.0, 2.0) - 1.0).abs() < 1e-3);
+        assert_eq!(flow_drift(0.0, 0.0), 0.0);
     }
 
     #[test]
