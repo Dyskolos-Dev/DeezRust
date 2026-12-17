@@ -2,6 +2,7 @@
 use super::*;
 use crate::backend::{episode_track, PlayerEvent};
 use crate::pages::settings;
+use crate::ui::command_palette;
 use dz_core::settings::{Appearance, ImportError, StartPage};
 use dz_core::Item;
 use iced::keyboard::key::Named;
@@ -56,6 +57,7 @@ impl App {
                 None => Task::none(),
             },
             Message::ToggleMini => self.toggle_mini(),
+            Message::CommandPalette(msg) => self.on_command_palette(msg),
 
             Message::Backend(event) => self.on_backend(event),
             Message::SessionRestored(result) => {
@@ -877,6 +879,13 @@ impl App {
         if !matches!(self.session, Session::LoggedIn(_)) {
             return Task::none();
         }
+        // The open palette takes every key; those it has no use for go to its field.
+        if self.command_palette.is_open() {
+            return match command_palette::key(&key, modifiers) {
+                Some(msg) => self.update(Message::CommandPalette(msg)),
+                None => Task::none(),
+            };
+        }
         if self.dialog.is_some() {
             if key == Key::Named(Named::Escape) {
                 self.dialog = None;
@@ -885,6 +894,9 @@ impl App {
         }
         match key.as_ref() {
             Key::Named(Named::F11) => self.update(Message::FullScreen(FsMsg::Toggle)),
+            _ if command_palette::opens(&key, modifiers) => {
+                self.update(Message::CommandPalette(PaletteMsg::Toggle))
+            }
             Key::Named(Named::Escape) if self.full_screen.is_some() => self.full_screen_escape(),
             Key::Named(Named::Space) if modifiers.is_empty() => {
                 self.player(PlayerCommand::TogglePause)
@@ -918,6 +930,7 @@ impl App {
         self.last_tick = Some(now);
         self.phase = (self.phase + elapsed.as_secs_f32()) % 3600.0;
         self.full_screen_tick(now);
+        self.command_palette.tick(now);
         self.toasts
             .retain(|t| now.saturating_duration_since(t.born) < TOAST_LIFETIME);
         if let Some(changed) = self.settings_dirty {
