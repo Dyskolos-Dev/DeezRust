@@ -104,6 +104,8 @@ pub(crate) fn track(v: &Value) -> Option<Track> {
         available_qualities: Vec::new(),
         readable: v.bool_of("readable").unwrap_or(true),
         has_lyrics: false,
+        // In a playlist's track list.
+        added_at: v.u64_of("time_add").filter(|d| *d != 0),
     })
 }
 

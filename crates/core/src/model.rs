@@ -80,6 +80,10 @@ pub struct Track {
     pub available_qualities: Vec<AudioQuality>,
     pub readable: bool,
     pub has_lyrics: bool,
+    /// When it was added to the playlist it is shown in (or loved, for the favourites), as unix
+    /// seconds; `None` where Deezer does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<u64>,
 }
 
 impl Track {

@@ -44,6 +44,10 @@ struct ArtistDef {
     albums: &'static [(&'static str, &'static str, &'static str)],
 }
 
+/// A fixed "now" for the dates of the mock library (December 2025), and a day, in seconds.
+const MOCK_NOW: u64 = 1_765_000_000;
+const DAY: u64 = 86_400;
+
 const ARTISTS: &[ArtistDef] = &[
     ArtistDef {
         name: "Lune Rouge",
@@ -440,6 +444,7 @@ pub fn build() -> Catalog {
                         ],
                         readable: true,
                         has_lyrics: rng.range(0, 5) != 0,
+                        added_at: None,
                     }
                 })
                 .collect::<Vec<_>>();
@@ -536,7 +541,13 @@ pub fn build() -> Catalog {
         .enumerate()
         .map(|(i, (title, description, mine, count))| {
             let id = 3_000 + i as Id;
-            let tracks = catalog_tmp.sample(id, *count);
+            let mut tracks = catalog_tmp.sample(id, *count);
+            // Added over the months, in the playlist's order, a few days apart.
+            let mut added = MOCK_NOW - 400 * DAY + id % 7 * DAY;
+            for (n, t) in tracks.iter_mut().enumerate() {
+                added += DAY * (1 + (id + n as Id * 5) % 11);
+                t.added_at = Some(added);
+            }
             Playlist {
                 id,
                 title: (*title).into(),

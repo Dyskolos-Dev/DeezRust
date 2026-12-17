@@ -1642,3 +1642,314 @@ async fn the_account_menu_opens_readable_in_both_themes() {
         }
     }
 }
+
+fn titled(id: Id, title: &str) -> Track {
+    Track {
+        id,
+        title: title.into(),
+        ..Track::default()
+    }
+}
+
+fn titles<'a>(tracks: &'a [Track], order: &[usize]) -> Vec<&'a str> {
+    order.iter().map(|&i| tracks[i].title.as_str()).collect()
+}
+
+#[test]
+fn sorting_ignores_case_and_accents_and_keeps_ties_in_order() {
+    use dz_core::settings::{SortKey, SortOrder};
+    let names = [
+        "zèbre", "Été", "Abricot", "écho", "Same", "L'amour", "Etoile", "Lune", "same",
+    ];
+    let tracks: Vec<Track> = (0..).zip(names).map(|(id, t)| titled(id, t)).collect();
+    let by_title = SortOrder::by(SortKey::Title);
+    let order = sort::order(&tracks, by_title, "");
+    assert_eq!(
+        titles(&tracks, &order),
+        ["Abricot", "écho", "Été", "Etoile", "L'amour", "Lune", "Same", "same", "zèbre"]
+    );
+    // Turned around, equal titles keep their order: the sort is stable.
+    let order = sort::order(&tracks, by_title.flipped(), "");
+    assert_eq!(
+        titles(&tracks, &order),
+        ["zèbre", "Same", "same", "Lune", "L'amour", "Etoile", "Été", "écho", "Abricot"]
+    );
+    // Deezer's order, both ways.
+    let deezer = sort::order(&tracks, SortOrder::default(), "");
+    assert_eq!(deezer, (0..names.len()).collect::<Vec<_>>());
+    let reversed = sort::order(&tracks, SortOrder::default().flipped(), "");
+    assert_eq!(reversed, (0..names.len()).rev().collect::<Vec<_>>());
+    // The filter too ignores case and accents, and wants every word.
+    let order = sort::order(&tracks, by_title, "ETE");
+    assert_eq!(titles(&tracks, &order), ["Été"]);
+    assert!(sort::order(&tracks, by_title, "lune zebre").is_empty());
+}
+
+#[test]
+fn tracks_sort_by_date_added_newest_first_and_undated_last() {
+    use dz_core::settings::{SortKey, SortOrder};
+    let dated = |id, added_at, duration_secs| Track {
+        added_at,
+        duration_secs,
+        ..titled(id, "t")
+    };
+    let tracks = [
+        dated(0, Some(300), 200),
+        dated(1, None, 100),
+        dated(2, Some(900), 300),
+        dated(3, Some(100), 150),
+    ];
+    let added = SortOrder::by(SortKey::Added);
+    assert!(added.descending);
+    assert_eq!(sort::order(&tracks, added, ""), [2, 0, 3, 1]);
+    assert_eq!(sort::order(&tracks, added.flipped(), ""), [3, 0, 2, 1]);
+    let duration = SortOrder::by(SortKey::Duration);
+    assert_eq!(sort::order(&tracks, duration, ""), [1, 3, 0, 2]);
+    assert_eq!(sort::order(&tracks, duration.flipped(), ""), [2, 0, 3, 1]);
+}
+
+#[tokio::test]
+async fn choosing_an_order_again_turns_it_around_and_is_remembered() {
+    use dz_core::settings::{SortKey, SortOrder};
+    let mut app = logged_in(Settings::default()).await;
+    assert_eq!(app.sort_order(SortList::Tracks), SortOrder::default());
+    send(&mut app, Message::Sort(SortList::Tracks, SortKey::Title)).await;
+    assert_eq!(
+        app.sort_order(SortList::Tracks),
+        SortOrder::by(SortKey::Title)
+    );
+    assert!(app.settings_dirty.is_some(), "saved with the settings");
+    send(&mut app, Message::Sort(SortList::Tracks, SortKey::Title)).await;
+    assert!(app.sort_order(SortList::Tracks).descending);
+    send(&mut app, Message::FlipSort(SortList::Tracks)).await;
+    assert!(!app.sort_order(SortList::Tracks).descending);
+    send(&mut app, Message::Sort(SortList::Tracks, SortKey::Added)).await;
+    assert!(app.sort_order(SortList::Tracks).descending, "newest first");
+    // One order per kind of list, not per playlist.
+    assert_eq!(app.sort_order(SortList::Albums), SortOrder::default());
+    send(&mut app, Message::Sort(SortList::Albums, SortKey::Artist)).await;
+    assert_eq!(app.settings.sorting.albums, SortOrder::by(SortKey::Artist));
+    assert_eq!(app.settings.sorting.tracks, SortOrder::by(SortKey::Added));
+}
+
+#[tokio::test]
+async fn a_sorted_playlist_plays_and_queues_in_the_order_shown() {
+    use dz_core::settings::SortKey;
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Playlist(3_001))).await;
+    send(&mut app, Message::Sort(SortList::Tracks, SortKey::Duration)).await;
+    let source = TrackSource::Playlist(3_001);
+    let shown = app.shown_tracks(&source).unwrap();
+    let expected: Vec<Track> = shown
+        .order
+        .iter()
+        .map(|&i| shown.tracks[i].clone())
+        .collect();
+    assert!(expected
+        .windows(2)
+        .all(|w| w[0].duration_secs <= w[1].duration_secs));
+    assert_ne!(
+        expected, shown.tracks,
+        "the mock's order is not by duration"
+    );
+
+    // A row: the list as shown, from that row.
+    send(&mut app, Message::PlayFrom(source.clone(), 3)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.queue, expected);
+    assert_eq!(app.playback.track.as_ref(), Some(&expected[3]));
+
+    // The play button of the page, and adding the whole list to the queue.
+    let play = Message::PlayCollection(Collection::Playlist(3_001), false);
+    send(&mut app, play).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.queue, expected);
+    assert_eq!(app.playback.track.as_ref(), Some(&expected[0]));
+    let queued = app.source_tracks(&source).unwrap().into_owned();
+    assert_eq!(queued, expected);
+
+    // Shuffling still plays the whole list, from anywhere.
+    let shuffle = Message::PlayCollection(Collection::Playlist(3_001), true);
+    send(&mut app, shuffle).await;
+    sync(&mut app).await;
+    assert!(app.playback.shuffle);
+    let mut ids: Vec<Id> = app.playback.queue.iter().map(|t| t.id).collect();
+    let mut all: Vec<Id> = expected.iter().map(|t| t.id).collect();
+    ids.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(ids, all);
+}
+
+#[tokio::test]
+async fn the_filter_keeps_matching_tracks_and_ctrl_f_goes_to_it() {
+    use keyboard::{Key, Modifiers};
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Playlist(3_001))).await;
+    let source = TrackSource::Playlist(3_001);
+    let tracks = app.playlists[&3_001].get().unwrap().tracks.clone();
+    let artist = tracks[2].artists[0].name.to_uppercase();
+    send(
+        &mut app,
+        Message::FilterTracks(source.clone(), artist.clone()),
+    )
+    .await;
+    assert_eq!(app.track_filter(&source), artist);
+    let shown = app.shown_tracks(&source).unwrap();
+    assert!(!shown.order.is_empty() && shown.order.len() < tracks.len());
+    let wanted = sort::fold(&artist);
+    for &i in shown.order.iter() {
+        let t = &tracks[i];
+        let text = sort::fold(&format!(
+            "{} {} {}",
+            t.title,
+            t.artist_names(),
+            t.album.title
+        ));
+        assert!(text.contains(&wanted), "{} kept", t.title);
+    }
+    // Rows play what is shown.
+    let shown: Vec<Track> = shown.order.iter().map(|&i| tracks[i].clone()).collect();
+    send(&mut app, Message::PlayFrom(source.clone(), 0)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.queue, shown);
+    // Another list has a filter of its own.
+    assert_eq!(app.track_filter(&TrackSource::Favourites), "");
+    let nothing = Message::FilterTracks(source.clone(), "zzz-nothing".into());
+    send(&mut app, nothing).await;
+    assert!(app.shown_tracks(&source).unwrap().order.is_empty());
+    show(&mut app).await;
+    let mut ui = simulate(&app);
+    assert!(ui.find(app.i18n.t("filter.no_match_title")).is_ok());
+    drop(ui);
+
+    // Ctrl+F stays on the playlist (it focuses its filter); elsewhere it opens the search.
+    send(&mut app, key(Key::Character("f".into()), Modifiers::CTRL)).await;
+    assert_eq!(app.history.current(), &Route::Playlist(3_001));
+    send(&mut app, Message::Navigate(Route::Album(2_000))).await;
+    send(&mut app, key(Key::Character("f".into()), Modifiers::CTRL)).await;
+    assert_eq!(app.history.current(), &Route::Search);
+}
+
+#[tokio::test]
+async fn the_sort_menu_of_a_playlist_offers_its_orders() {
+    use dz_core::settings::SortKey;
+    let settings = Settings {
+        language: Language::French,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    send(&mut app, Message::Navigate(Route::Playlist(3_001))).await;
+    show(&mut app).await;
+    let mut ui = simulate(&app);
+    assert!(ui.find("Durée").is_err(), "closed at first");
+    ui.click("Ordre de la playlist").expect("the sort pill");
+    for label in ["Date d'ajout", "Artiste", "Album", "Durée", "Trier par"] {
+        assert!(ui.find(label).is_ok(), "{label} offered");
+    }
+    ui.click("Durée").unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        matches!(
+            messages.as_slice(),
+            [Message::Sort(SortList::Tracks, SortKey::Duration)]
+        ),
+        "{messages:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_library_sorts_by_name_count_and_release() {
+    use dz_core::settings::SortKey;
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Albums)).await;
+    send(&mut app, Message::Navigate(Route::Playlists)).await;
+    let albums = app.library.albums.get().unwrap().clone();
+    let playlists = app.library.playlists.get().unwrap().clone();
+    assert!(albums.len() > 2 && playlists.len() > 2);
+    // Recent first, as Deezer gives them.
+    let order = app.shown_items(SortList::Albums, &albums);
+    assert_eq!(*order, *(0..albums.len()).collect::<Vec<_>>());
+
+    send(&mut app, Message::Sort(SortList::Albums, SortKey::Title)).await;
+    let order = app.shown_items(SortList::Albums, &albums);
+    let names: Vec<String> = order
+        .iter()
+        .map(|&i| sort::fold(&albums[i].title))
+        .collect();
+    assert!(names.windows(2).all(|w| w[0] <= w[1]), "{names:?}");
+
+    send(&mut app, Message::Sort(SortList::Albums, SortKey::Release)).await;
+    let order = app.shown_items(SortList::Albums, &albums);
+    let dates: Vec<_> = order.iter().map(|&i| &albums[i].release_date).collect();
+    let known = dates.iter().take_while(|d| d.is_some()).count();
+    assert!(dates[known..].iter().all(|d| d.is_none()), "undated last");
+    assert!(
+        dates[..known].windows(2).all(|w| w[0] >= w[1]),
+        "newest first"
+    );
+
+    send(
+        &mut app,
+        Message::Sort(SortList::Playlists, SortKey::Tracks),
+    )
+    .await;
+    let order = app.shown_items(SortList::Playlists, &playlists);
+    let counts: Vec<u32> = order.iter().map(|&i| playlists[i].track_count).collect();
+    assert!(counts.windows(2).all(|w| w[0] >= w[1]), "{counts:?}");
+    // The page shows them so.
+    show(&mut app).await;
+    let mut ui = simulate(&app);
+    assert!(ui.find(app.i18n.t("sort.track_count")).is_ok());
+}
+
+#[tokio::test]
+async fn favourites_sort_by_when_they_were_loved() {
+    use dz_core::settings::SortKey;
+    let mut app = logged_in(Settings::default()).await;
+    send(&mut app, Message::Navigate(Route::Favourites)).await;
+    send(
+        &mut app,
+        Message::Sort(SortList::Favourites, SortKey::Added),
+    )
+    .await;
+    let shown = app.shown_tracks(&TrackSource::Favourites).unwrap();
+    let dates: Vec<Option<u64>> = shown
+        .order
+        .iter()
+        .map(|&i| shown.tracks[i].added_at)
+        .collect();
+    assert!(dates.iter().all(Option::is_some));
+    assert!(dates.windows(2).all(|w| w[0] >= w[1]), "{dates:?}");
+    let first = shown.tracks[shown.order[0]].clone();
+    send(&mut app, Message::PlayFrom(TrackSource::Favourites, 0)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.track, Some(first));
+}
+
+#[test]
+fn orders_survive_a_round_trip_and_old_files_keep_deezer_order() {
+    use dz_core::settings::{SortKey, SortOrder};
+    let old = r##"{"appearance":{"theme":"Light","accent":"#14B8A6"},"audio":{"volume":0.5}}"##;
+    let settings: Settings = serde_json::from_str(old).unwrap();
+    let app = new_app(settings);
+    for list in [
+        SortList::Tracks,
+        SortList::Favourites,
+        SortList::Playlists,
+        SortList::Albums,
+        SortList::Artists,
+        SortList::Podcasts,
+    ] {
+        assert_eq!(app.sort_order(list), SortOrder::default(), "{list:?}");
+    }
+    let mut settings = app.settings.clone();
+    settings.sorting.tracks = SortOrder::by(SortKey::Added);
+    settings.sorting.playlists = SortOrder::by(SortKey::Title).flipped();
+    let json = serde_json::to_string(&settings).unwrap();
+    let back: Settings = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, settings);
+    assert_eq!(
+        new_app(back).sort_order(SortList::Playlists),
+        SortOrder::by(SortKey::Title).flipped()
+    );
+}

@@ -14,6 +14,8 @@ pub struct Settings {
     pub updates: Updates,
     pub system: System,
     pub language: Language,
+    /// The last order chosen for each kind of list.
+    pub sorting: Sorting,
     /// The page shown when DeezRust last closed, as a route path, for [`StartPage::Last`]. State
     /// rather than a setting: exports leave it out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -26,6 +28,82 @@ pub enum Language {
     System,
     French,
     English,
+}
+
+/// What a list is ordered by. Each list offers some of these: a playlist's tracks by date added,
+/// title, artist…, the library's albums by name, artist or release date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum SortKey {
+    /// As Deezer gives it: the playlist's order, the most recent first in the library.
+    #[default]
+    Default,
+    /// When a track was added to the playlist (or loved).
+    Added,
+    /// The title of a track, or the name of an album, playlist, artist or podcast.
+    Title,
+    Artist,
+    Album,
+    Duration,
+    /// The release date of an album.
+    Release,
+    /// The number of tracks of a playlist.
+    Tracks,
+}
+
+impl SortKey {
+    /// Dates and counts start with the newest or the largest, the rest from A to Z.
+    pub fn descends_first(self) -> bool {
+        matches!(self, SortKey::Added | SortKey::Release | SortKey::Tracks)
+    }
+}
+
+/// How a list is ordered: by what, and which way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SortOrder {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+impl SortOrder {
+    /// `key`, the way it reads best.
+    pub fn by(key: SortKey) -> Self {
+        Self {
+            key,
+            descending: key.descends_first(),
+        }
+    }
+
+    /// What choosing `key` gives: the same key again turns the order around, another one starts
+    /// its natural way.
+    pub fn choose(self, key: SortKey) -> Self {
+        if key == self.key {
+            self.flipped()
+        } else {
+            Self::by(key)
+        }
+    }
+
+    pub fn flipped(self) -> Self {
+        Self {
+            descending: !self.descending,
+            ..self
+        }
+    }
+}
+
+/// The last order chosen for each kind of list, the same for every playlist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Sorting {
+    /// The tracks of a playlist.
+    pub tracks: SortOrder,
+    /// The favourite tracks.
+    pub favourites: SortOrder,
+    pub playlists: SortOrder,
+    pub albums: SortOrder,
+    pub artists: SortOrder,
+    pub podcasts: SortOrder,
 }
 
 /// The colours of the whole UI. The accent comes on top of any of them.
@@ -487,6 +565,34 @@ mod tests {
         s.last_page = Some("album/302127".into());
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn sorting_round_trips_and_old_files_sort_as_deezer_does() {
+        let old: Settings = serde_json::from_str(r#"{"audio":{"volume":0.5}}"#).unwrap();
+        assert_eq!(old.sorting, Sorting::default());
+        assert_eq!(old.sorting.tracks.key, SortKey::Default);
+        let mut s = Settings::default();
+        s.sorting.tracks = SortOrder::by(SortKey::Added);
+        s.sorting.albums = SortOrder::by(SortKey::Artist).flipped();
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+        // A file from before some list had an order of its own.
+        let partial: Settings =
+            serde_json::from_str(r#"{"sorting":{"tracks":{"key":"Title"}}}"#).unwrap();
+        assert_eq!(partial.sorting.tracks, SortOrder::by(SortKey::Title));
+        assert_eq!(partial.sorting.playlists, SortOrder::default());
+    }
+
+    #[test]
+    fn choosing_the_same_order_again_turns_it_around() {
+        let added = SortOrder::default().choose(SortKey::Added);
+        assert!(added.descending, "newest first");
+        assert!(!added.choose(SortKey::Added).descending);
+        let title = added.choose(SortKey::Title);
+        assert_eq!(title, SortOrder::by(SortKey::Title));
+        assert!(!title.descending);
+        assert!(title.choose(SortKey::Title).descending);
     }
 
     #[test]
