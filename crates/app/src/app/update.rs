@@ -175,6 +175,7 @@ impl App {
 
             Message::Player(command) => self.player(command),
             Message::PlayFrom(source, start) => {
+                self.playing_from(crate::stats::source_name(&source));
                 if source == TrackSource::Queue {
                     return self.player(PlayerCommand::JumpTo(start));
                 }
@@ -191,6 +192,7 @@ impl App {
                 }
             }
             Message::PlayCollection(collection, shuffle) => {
+                self.playing_from(crate::stats::collection_name(&collection));
                 let mix = match &collection {
                     Collection::Mix(id) => Some(id.clone()),
                     _ => None,
@@ -551,6 +553,8 @@ impl App {
             }
             Message::SettingsFileRead(None) => Task::none(),
             Message::SettingsFileRead(Some(read)) => self.import_settings(read),
+
+            Message::Stats(msg) => self.on_stats(msg),
         }
     }
 
@@ -598,6 +602,7 @@ impl App {
             TrackSource::Offline => &library.offline.get()?.tracks,
             TrackSource::Search => &self.search.results.as_ref()?.get()?.tracks,
             TrackSource::Queue => &self.playback.queue,
+            TrackSource::Stats => &self.stats.report.get()?.top_tracks,
         };
         Some(Cow::Borrowed(tracks))
     }
@@ -1225,6 +1230,7 @@ impl App {
             Route::Downloaded => self.fetch_offline(),
             Route::Search => operation::focus(SEARCH_INPUT),
             Route::Settings => Task::perform(b.output_devices(), |r| loaded(Loaded::Devices(r))),
+            Route::Stats => self.load_stats(),
             _ => Task::none(),
         };
         Task::batch([
@@ -1340,6 +1346,7 @@ impl App {
     }
 
     fn on_player(&mut self, event: PlayerEvent) -> Task<Message> {
+        self.listen(&event);
         match event {
             PlayerEvent::TrackChanged(track) => {
                 let changed =

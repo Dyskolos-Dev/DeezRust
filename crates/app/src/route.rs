@@ -15,6 +15,8 @@ pub enum Route {
     Downloaded,
     Downloads,
     Settings,
+    /// « Mes stats ».
+    Stats,
     Album(Id),
     Artist(Id),
     Playlist(Id),
@@ -43,6 +45,7 @@ impl Route {
             Route::Downloaded => "downloaded",
             Route::Downloads => "downloads",
             Route::Settings => "settings",
+            Route::Stats => "stats",
             Route::Album(id) => return format!("album/{id}"),
             Route::Artist(id) => return format!("artist/{id}"),
             Route::Playlist(id) => return format!("playlist/{id}"),
@@ -68,6 +71,7 @@ impl Route {
             "downloaded" => Some(Route::Downloaded),
             "downloads" => Some(Route::Downloads),
             "settings" => Some(Route::Settings),
+            "stats" => Some(Route::Stats),
             _ => None,
         };
         if simple.is_some() {
@@ -188,6 +192,7 @@ mod tests {
             Route::Downloaded,
             Route::Downloads,
             Route::Settings,
+            Route::Stats,
             Route::Album(302_127),
             Route::Artist(27),
             Route::Playlist(1_313_621_735),

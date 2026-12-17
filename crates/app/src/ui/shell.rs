@@ -421,6 +421,13 @@ fn sidebar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         ),
         nav_entry(
             cx,
+            Icon::ChartColumn,
+            cx.t("nav.stats"),
+            Route::Stats,
+            current
+        ),
+        nav_entry(
+            cx,
             Icon::HardDriveDownload,
             cx.t("nav.downloaded"),
             Route::Downloaded,

@@ -21,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["time", "sync"] }
 async-trait = "0.1"
-iced = { version = "0.14", features = ["image", "svg", "tokio", "advanced"] }
+iced = { version = "0.14", features = ["image", "svg", "tokio", "advanced", "canvas"] }
 lucide-icons = "1.92"
 sys-locale = "0.3"
 # Opens links in the default browser.
@@ -29,6 +29,8 @@ open = "5"
 rfd = "0.15"
 # Same decoder as iced's `image` feature.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# The listening statistics (same version as dz-offline).
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 # The icon and the version info of deezrust.exe (build.rs).
 [target."cfg(windows)".build-dependencies]

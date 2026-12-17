@@ -23,6 +23,7 @@ use crate::instance::Instance;
 use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
+use crate::stats::{Stats, StatsMsg};
 use crate::ui::accent::DynamicAccent;
 use crate::ui::brand::{self, AppIcon};
 use crate::ui::command_palette::{CommandPalette, PaletteMsg};
@@ -256,6 +257,8 @@ pub enum TrackSource {
     Offline,
     Search,
     Queue,
+    /// The most played tracks of « Mes stats ».
+    Stats,
 }
 
 /// Something that can be played as a whole from a card or a header.
@@ -430,6 +433,9 @@ pub enum Message {
     ImportSettings,
     /// What the file holds; `None` when the user gave up.
     SettingsFileRead(Option<Result<String, String>>),
+
+    /// The listening statistics and their page.
+    Stats(StatsMsg),
 }
 
 pub struct App {
@@ -515,6 +521,8 @@ pub struct App {
     /// Animation clock for skeletons and the now-playing indicator, in seconds.
     pub phase: f32,
     pub last_tick: Option<Instant>,
+    /// The listening statistics: the track followed, and the report « Mes stats » shows.
+    pub stats: Stats,
 }
 
 /// What views need besides their data: colours, strings, images and a few flags.
@@ -619,6 +627,7 @@ impl App {
             quiet_start: false,
             phase: 0.0,
             last_tick: None,
+            stats: Stats::new(persist),
         }
     }
 
@@ -769,6 +778,7 @@ impl App {
             Route::History => is(Some(&library.history), status),
             Route::Downloaded => is(Some(&library.offline), status),
             Route::Downloads | Route::Settings => false,
+            Route::Stats => is(Some(&self.stats.report), status),
         }
     }
 

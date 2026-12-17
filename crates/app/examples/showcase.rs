@@ -30,11 +30,12 @@ mod src {
     pub mod metered;
     pub mod pages;
     pub mod route;
+    pub mod stats;
     pub mod ui;
 }
 use src::{
     app, backdrop, backend, desktop, i18n, images, instance, login_window, metered, pages, route,
-    ui,
+    stats, ui,
 };
 
 use anyhow::{bail, Context as _};

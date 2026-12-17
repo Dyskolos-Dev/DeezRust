@@ -4,6 +4,7 @@
 //! - [`ui`]: design system (theme, styles, widgets) and window layouts.
 //! - [`pages`]: one module per page or panel.
 //! - [`i18n`]: French and English strings.
+//! - [`stats`]: the listening statistics, kept on this computer only.
 //! - [`app`]: state, messages, update and the iced entry point.
 //! - [`login_window`]: Deezer's login page in a WebView, in a process of its own.
 //! - [`desktop`]: Discord, tray, media keys, shortcuts, notifications, starting with Windows.
@@ -24,6 +25,7 @@ mod login_window;
 mod metered;
 mod pages;
 mod route;
+mod stats;
 mod ui;
 
 use backend::deezer::DeezerBackend;

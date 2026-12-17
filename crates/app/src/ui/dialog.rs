@@ -38,6 +38,8 @@ pub enum Dialog {
     UpdateNotes,
     /// Put every setting of the look back as it was at first?
     ResetLook,
+    /// Forget every listening statistic?
+    ClearStats,
 }
 
 /// What happens to the user's playlists.
@@ -88,6 +90,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
         }
         Dialog::Delete { title, busy, .. } => (cx.t("playlist.delete"), delete(cx, title, *busy)),
         Dialog::ResetLook => (cx.t("settings.reset_look"), reset_look(cx)),
+        Dialog::ClearStats => (cx.t("settings.privacy.clear"), clear_stats(cx)),
     };
     let head = row![
         text(title).size(size::H3).font(BOLD).width(Length::Fill),
@@ -255,6 +258,23 @@ fn reset_look<'a>(cx: &Ctx<'a>) -> Element<'a> {
     );
     column![
         text(cx.t("settings.reset_look.question"))
+            .size(size::BODY)
+            .color(cx.pal.muted),
+        buttons(cx, Message::CloseDialog, confirm.into())
+    ]
+    .spacing(space::L)
+    .into()
+}
+
+fn clear_stats<'a>(cx: &Ctx<'a>) -> Element<'a> {
+    let confirm = danger(
+        cx.pal,
+        Some(Icon::Trash2),
+        cx.t("settings.privacy.clear_button"),
+        Some(Message::Stats(crate::stats::StatsMsg::Clear)),
+    );
+    column![
+        text(cx.t("settings.privacy.clear_question"))
             .size(size::BODY)
             .color(cx.pal.muted),
         buttons(cx, Message::CloseDialog, confirm.into())

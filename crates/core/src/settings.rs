@@ -16,6 +16,7 @@ pub struct Settings {
     pub language: Language,
     /// The last order chosen for each kind of list.
     pub sorting: Sorting,
+    pub privacy: Privacy,
     /// The page shown when DeezRust last closed, as a route path, for [`StartPage::Last`]. State
     /// rather than a setting: exports leave it out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -394,6 +395,20 @@ impl Default for System {
             global_hotkeys: false,
             notifications_on_track_change: false,
         }
+    }
+}
+
+/// What DeezRust keeps of what the user does, on this computer only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Privacy {
+    /// Record the listening statistics (« Mes stats »).
+    pub record_stats: bool,
+}
+
+impl Default for Privacy {
+    fn default() -> Self {
+        Self { record_stats: true }
     }
 }
 
