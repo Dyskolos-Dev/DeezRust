@@ -14,9 +14,16 @@ use iced::{Color, Task};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Decoded pictures kept in memory, in bytes: about 230 covers, or many more thumbnails.
 const BUDGET: usize = 96 * 1024 * 1024;
+/// A picture a view showed this recently is never evicted for the budget: a page that holds
+/// more pictures than the budget (a long home page) would otherwise evict the covers on screen,
+/// ask for them again at once, and so on: they flickered.
+const PROTECT: Duration = Duration::from_secs(3);
+/// Past this many times the budget, even pictures just shown go: memory stays bounded.
+const HARD_LIMIT: usize = 4;
 
 /// How large a picture is fetched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,8 +57,8 @@ pub type Key = (String, Detail);
 struct Entry {
     handle: Handle,
     bytes: usize,
-    /// The clock when a view last showed it.
-    shown: Cell<u64>,
+    /// When a view last showed it.
+    shown: Cell<Instant>,
     added: u64,
 }
 
@@ -61,6 +68,8 @@ pub struct Images {
     loading: HashSet<Key>,
     bytes: usize,
     budget: usize,
+    /// See [`PROTECT`].
+    protect: Duration,
     /// Moves on with each picture added.
     clock: u64,
     /// Part of what makes a wanted picture new: see [`Images::retry`].
@@ -75,12 +84,17 @@ impl Default for Images {
 
 impl Images {
     fn with_budget(budget: usize) -> Self {
+        Self::with_limits(budget, PROTECT)
+    }
+
+    fn with_limits(budget: usize, protect: Duration) -> Self {
         Self {
             entries: HashMap::new(),
             colors: HashMap::new(),
             loading: HashSet::new(),
             bytes: 0,
             budget,
+            protect,
             clock: 0,
             attempt: 0,
         }
@@ -94,7 +108,7 @@ impl Images {
         };
         [detail, other].into_iter().find_map(|d| {
             let entry = self.entries.get(&(picture.md5.clone(), d))?;
-            entry.shown.set(self.clock);
+            entry.shown.set(Instant::now());
             // A larger picture than needed is fine.
             Some((&entry.handle, d == detail || d == Detail::Full))
         })
@@ -154,10 +168,11 @@ impl Images {
         let image = Arc::unwrap_or_clone(image);
         let bytes = image.pixels.len();
         self.clock += 1;
+        let now = Instant::now();
         let entry = Entry {
             handle: Handle::from_rgba(image.width, image.height, image.pixels),
             bytes,
-            shown: Cell::new(self.clock),
+            shown: Cell::new(now),
             added: self.clock,
         };
         self.bytes += bytes;
@@ -165,12 +180,21 @@ impl Images {
             self.bytes -= old.bytes;
         }
         while self.bytes > self.budget && self.entries.len() > 1 {
-            let oldest = self
+            let Some((key, shown)) = self
                 .entries
                 .iter()
                 .min_by_key(|(_, e)| (e.shown.get(), e.added))
-                .map(|(key, _)| key.clone());
-            match oldest.and_then(|key| self.entries.remove(&key)) {
+                .map(|(key, e)| (key.clone(), e.shown.get()))
+            else {
+                break;
+            };
+            // Everything left was on screen a moment ago: go over the budget rather than
+            // evict what is in view, up to the hard limit.
+            let recent = now.saturating_duration_since(shown) < self.protect;
+            if recent && self.bytes <= self.budget.saturating_mul(HARD_LIMIT) {
+                break;
+            }
+            match self.entries.remove(&key) {
                 Some(entry) => self.bytes -= entry.bytes,
                 None => break,
             }
@@ -242,7 +266,7 @@ mod tests {
             kind: "cover".into(),
         };
         let key = |md5: &str| (md5.to_owned(), Detail::Full);
-        let mut images = Images::with_budget(3 * 16);
+        let mut images = Images::with_limits(3 * 16, Duration::ZERO);
         for md5 in ["a", "b", "c"] {
             images.insert(key(md5), image());
         }
@@ -257,6 +281,43 @@ mod tests {
         // Replacing one does not count twice.
         images.insert(key("d"), image());
         assert_eq!(images.bytes, 3 * 16);
+    }
+
+    /// A page with more covers than the budget: the ones just shown stay (they flickered),
+    /// and memory still stops at the hard limit.
+    #[test]
+    fn pictures_on_screen_are_not_evicted_but_memory_stays_bounded() {
+        let image = || {
+            Arc::new(RgbaImage {
+                width: 2,
+                height: 2,
+                pixels: vec![9; 16],
+            })
+        };
+        let picture = |md5: String| Picture {
+            md5,
+            kind: "cover".into(),
+        };
+        let mut images = Images::with_limits(3 * 16, Duration::from_secs(60));
+        for i in 0..6 {
+            images.insert((format!("p{i}"), Detail::Full), image());
+        }
+        for i in 0..6 {
+            assert!(
+                images
+                    .get(&picture(format!("p{i}")), Detail::Full)
+                    .is_some(),
+                "p{i}"
+            );
+        }
+        assert_eq!(images.bytes, 6 * 16);
+        for i in 6..40 {
+            images.insert((format!("p{i}"), Detail::Full), image());
+        }
+        assert!(images.bytes <= 4 * 3 * 16, "{}", images.bytes);
+        assert!(images
+            .entries
+            .contains_key(&("p39".to_owned(), Detail::Full)));
     }
 
     #[test]
