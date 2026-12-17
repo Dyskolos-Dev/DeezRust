@@ -11,6 +11,7 @@ pub mod podcast;
 pub mod queue;
 pub mod search;
 pub mod settings;
+pub mod stats;
 
 use crate::app::{App, Ctx, Element, Loadable};
 use crate::route::Route;
@@ -36,6 +37,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         Route::Downloaded => library::downloaded(app, cx),
         Route::Downloads => downloads::view(app, cx),
         Route::Settings => settings::view(app, cx),
+        Route::Stats => stats::view(app, cx),
         Route::Album(id) => loadable(cx, app.albums.get(id), |a| album::view(app, cx, a)),
         Route::Artist(id) => loadable(cx, app.artists.get(id), |a| artist::view(app, cx, a)),
         Route::Playlist(id) => loadable(cx, app.playlists.get(id), |p| playlist::view(app, cx, p)),

@@ -2,6 +2,7 @@
 //! section, "À propos".
 mod about;
 mod look;
+mod privacy;
 mod sections;
 
 use crate::app::{App, Ctx, Element, Message};
@@ -25,10 +26,11 @@ pub enum SettingsSection {
     System,
     Language,
     Account,
+    Privacy,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 8] = [
+    pub const ALL: [SettingsSection; 9] = [
         SettingsSection::Appearance,
         SettingsSection::Audio,
         SettingsSection::Discord,
@@ -37,6 +39,7 @@ impl SettingsSection {
         SettingsSection::System,
         SettingsSection::Language,
         SettingsSection::Account,
+        SettingsSection::Privacy,
     ];
 
     pub fn label(self, cx: &Ctx<'_>) -> &'static str {
@@ -49,6 +52,7 @@ impl SettingsSection {
             SettingsSection::System => cx.t("settings.system"),
             SettingsSection::Language => cx.t("settings.language"),
             SettingsSection::Account => cx.t("settings.account"),
+            SettingsSection::Privacy => cx.t("settings.privacy"),
         }
     }
 }
@@ -100,6 +104,8 @@ pub enum SettingsMsg {
     Notifications(bool),
 
     Language(Language),
+
+    RecordStats(bool),
 }
 
 /// Equalizer presets; their id is what `Equalizer.preset` stores.
@@ -254,6 +260,8 @@ pub fn apply(s: &mut Settings, msg: SettingsMsg) {
         SettingsMsg::Notifications(on) => s.system.notifications_on_track_change = on,
 
         SettingsMsg::Language(l) => s.language = l,
+
+        SettingsMsg::RecordStats(on) => s.privacy.record_stats = on,
     }
 }
 
@@ -277,6 +285,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         SettingsSection::System => sections::system(app, cx),
         SettingsSection::Language => sections::language(app, cx),
         SettingsSection::Account => sections::account(app, cx),
+        SettingsSection::Privacy => privacy::view(app, cx),
     };
     padded(
         column![

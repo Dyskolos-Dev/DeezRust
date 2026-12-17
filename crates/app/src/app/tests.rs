@@ -179,6 +179,7 @@ fn routes() -> Vec<(&'static str, Route)> {
         ("downloaded", Route::Downloaded),
         ("downloads", Route::Downloads),
         ("settings", Route::Settings),
+        ("stats", Route::Stats),
         ("album", Route::Album(2_000)),
         ("artist", Route::Artist(1_000)),
         ("playlist", Route::Playlist(3_001)),
@@ -1640,5 +1641,424 @@ async fn the_account_menu_opens_readable_in_both_themes() {
                 .matches_image(dir.join(format!("{look}-account-menu")))
                 .expect("the PNG is written");
         }
+    }
+}
+
+/// The listening stats of an app, for every period.
+async fn stats_report(app: &App, period: crate::stats::Period) -> crate::stats::Report {
+    app.stats.recorder.clone().report(period).await.unwrap()
+}
+
+fn listened(
+    listening: &mut crate::stats::listening::Listening,
+    from: u64,
+    to: u64,
+) -> Vec<crate::stats::listening::Note> {
+    let mut notes = Vec::new();
+    let mut at = from;
+    while at <= to {
+        notes.extend(listening.position(at, 0, 1_000));
+        at += 250;
+    }
+    notes
+}
+
+#[test]
+fn a_track_counts_after_30_seconds_or_half_of_it() {
+    use crate::stats::listening::{counts, Listening, Note};
+    assert!(!counts(29_999, 180_000));
+    assert!(counts(30_000, 180_000));
+    // Short tracks: half of them is enough, before 30 s.
+    assert!(counts(20_000, 40_000));
+    assert!(!counts(19_999, 40_000));
+    assert!(counts(30_000, 0));
+    assert!(!counts(29_000, 0));
+
+    let long = Track {
+        id: 1,
+        title: "Long".into(),
+        duration_secs: 180,
+        ..Track::default()
+    };
+    let short = Track {
+        id: 2,
+        title: "Short".into(),
+        duration_secs: 40,
+        ..Track::default()
+    };
+    let mut listening = Listening::default();
+    assert!(listening.start(&long, "album", false, 1_000).is_empty());
+    // 29.75 s heard: not yet.
+    assert!(listened(&mut listening, 0, 29_750).is_empty());
+    // A seek forward is not listening.
+    assert!(listening.position(120_000, 0, 1_000).is_empty());
+    assert!(
+        listening.position(120_250, 0, 1_000).len() == 1,
+        "the 30th second counts"
+    );
+    let notes = listened(&mut listening, 120_500, 135_000);
+    assert!(
+        notes.iter().all(|n| matches!(n, Note::Heard { .. })),
+        "{notes:?}"
+    );
+    // Paused, the position moving is not listening either.
+    listening.playing(false);
+    assert!(listening.position(170_000, 0, 1_000).is_empty());
+    listening.playing(true);
+
+    // The next track: what was heard of the first is written down.
+    let notes = listening.start(&short, "album", false, 2_000);
+    let Some(Note::Heard {
+        track_id, seconds, ..
+    }) = notes.last()
+    else {
+        panic!("{notes:?}");
+    };
+    assert_eq!((*track_id, *seconds), (1, 44));
+    // Half of a 40 s track counts at 20 s.
+    assert!(listened(&mut listening, 0, 19_750).is_empty());
+    let notes = listening.position(20_000, 40_000, 2_000);
+    let [Note::Play(play)] = notes.as_slice() else {
+        panic!("{notes:?}");
+    };
+    assert_eq!((play.track_id, play.seconds, play.ts), (2, 20, 2_000));
+
+    // Left after 10 s: a skip.
+    listening.start(&long, "flow", false, 3_000);
+    listened(&mut listening, 0, 10_000);
+    let notes = listening.finish();
+    let [Note::Skip(skip)] = notes.as_slice() else {
+        panic!("{notes:?}");
+    };
+    assert_eq!((skip.track_id, skip.seconds), (1, 10));
+    // Nothing heard: neither.
+    listening.start(&long, "flow", false, 4_000);
+    assert!(listening.finish().is_empty());
+}
+
+/// A play of `track` written straight into a store, `days_ago` days before `now` at `hour`.
+fn stat_play(
+    track_id: u64,
+    artist: u64,
+    album: u64,
+    day: i64,
+    hour: i64,
+    seconds: u32,
+) -> crate::stats::store::Play {
+    crate::stats::store::Play {
+        ts: day * crate::stats::calendar::DAY + hour * 3_600,
+        track_id,
+        title: format!("Track {track_id}"),
+        artist_id: artist,
+        artist_name: format!("Artist {artist}"),
+        artist_picture: format!("artist{artist}"),
+        album_id: album,
+        album_title: format!("Album {album}"),
+        cover_md5: format!("cover{album}"),
+        duration_secs: 200,
+        seconds,
+        source: "album".into(),
+        offline: false,
+    }
+}
+
+#[test]
+fn stats_add_up_per_period() {
+    use crate::stats::calendar::days_from_civil;
+    use crate::stats::store::{self, insert_play, insert_skip, Skip};
+    use crate::stats::{Bucket, Period};
+    let conn = store::open_in_memory().unwrap();
+    // Thursday 17 December 2026, 15:00 on the computer's clock.
+    let today = days_from_civil(2026, 12, 17);
+    let now = today * crate::stats::calendar::DAY + 15 * 3_600;
+    let plays = [
+        // Today: track 1 three times, track 2 once.
+        stat_play(1, 10, 100, today, 9, 180),
+        stat_play(1, 10, 100, today, 9, 200),
+        stat_play(1, 10, 100, today, 21, 120),
+        stat_play(2, 20, 200, today, 10, 60),
+        // 10 days ago: in 30 days and this year, not in 7 days.
+        stat_play(3, 20, 200, today - 10, 8, 600),
+        stat_play(3, 20, 200, today - 10, 8, 600),
+        // March: this year only.
+        stat_play(4, 30, 300, days_from_civil(2026, 3, 2), 12, 3_000),
+        // Last year: only in "all".
+        stat_play(5, 40, 400, days_from_civil(2025, 7, 14), 18, 240),
+        // Tomorrow (a clock that went back): nowhere yet.
+        stat_play(6, 50, 500, today + 1, 1, 100),
+    ];
+    for play in &plays {
+        // The plays were recorded at UTC+1: their local time is an hour later.
+        let utc = crate::stats::store::Play {
+            ts: play.ts - 3_600,
+            ..play.clone()
+        };
+        insert_play(&conn, &utc, 3_600).unwrap();
+    }
+    let skip = Skip {
+        ts: today * crate::stats::calendar::DAY,
+        track_id: 9,
+        seconds: 5,
+    };
+    insert_skip(&conn, &skip, 0).unwrap();
+
+    let week = store::report(&conn, Period::Week, now).unwrap();
+    assert_eq!(
+        (week.plays, week.skips, week.tracks, week.artists),
+        (4, 1, 2, 2)
+    );
+    assert_eq!(week.seconds, 560);
+    assert_eq!(week.busiest_day, Some((today, 560)));
+    assert_eq!(week.top_tracks[0].id, 1);
+    assert_eq!(week.track_plays, vec![3, 1]);
+    assert_eq!(week.top_tracks[0].artists[0].name, "Artist 10");
+    assert_eq!(week.top_artists[0].artist.id, 10);
+    assert_eq!(week.top_artists[0].plays, 3);
+    assert_eq!(week.top_albums[0].album.cover.md5, "cover100");
+    assert_eq!(week.chart.len(), 7);
+    assert_eq!(week.chart[6].bucket, Bucket::Day(today));
+    assert_eq!(week.chart[6].seconds, 560);
+    // Thursday 9:00, 21:00 and 10:00.
+    assert_eq!(week.hours[3][9], 380);
+    assert_eq!(week.hours[3][21], 120);
+    assert_eq!(week.hours[3][10], 60);
+
+    let month = store::report(&conn, Period::Month, now).unwrap();
+    assert_eq!((month.plays, month.tracks, month.artists), (6, 3, 2));
+    assert_eq!(month.chart.len(), 30);
+    assert_eq!(month.busiest_day, Some((today - 10, 1_200)));
+    // Artist 20: 3 plays, artist 10 too but listened less.
+    assert_eq!(month.top_artists[0].artist.id, 20);
+    assert_eq!(month.top_tracks[0].id, 1);
+
+    let year = store::report(&conn, Period::Year, now).unwrap();
+    assert_eq!(year.plays, 7);
+    assert_eq!(year.chart.len(), 12);
+    assert_eq!(
+        year.chart[2],
+        crate::stats::store::Bar {
+            bucket: Bucket::Month {
+                year: 2026,
+                month: 3
+            },
+            seconds: 3_000
+        }
+    );
+    assert_eq!(year.chart[11].seconds, 560 + 1_200);
+
+    let all = store::report(&conn, Period::All, now).unwrap();
+    assert_eq!((all.plays, all.tracks, all.artists), (8, 5, 4));
+    // From July 2025 to December 2026.
+    assert_eq!(all.chart.len(), 18);
+    assert_eq!(
+        all.chart[0].bucket,
+        Bucket::Month {
+            year: 2025,
+            month: 7
+        }
+    );
+    assert!(all.ever);
+}
+
+#[test]
+fn the_stats_file_is_made_in_an_empty_folder_and_kept() {
+    use crate::stats::store;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("not-yet").join(store::FILE_NAME);
+    {
+        let conn = store::open(&path).unwrap();
+        assert_eq!(store::version(&conn).unwrap(), store::SCHEMA_VERSION);
+        let empty = store::report(&conn, crate::stats::Period::All, 1_000_000).unwrap();
+        assert!(!empty.ever);
+        assert_eq!((empty.plays, empty.chart.len()), (0, 1));
+        store::insert_play(&conn, &stat_play(1, 1, 1, 10, 0, 60), 0).unwrap();
+    }
+    assert!(path.exists());
+    // Opened again (the schema is not made twice), what was written is there.
+    let conn = store::open(&path).unwrap();
+    let report = store::report(
+        &conn,
+        crate::stats::Period::All,
+        11 * crate::stats::calendar::DAY,
+    )
+    .unwrap();
+    assert_eq!(report.plays, 1);
+    let journal: String = conn
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal.to_lowercase(), "wal");
+}
+
+#[test]
+fn stats_export_as_csv() {
+    use crate::stats::store;
+    let conn = store::open_in_memory().unwrap();
+    let mut play = stat_play(7, 8, 9, 20_804, 9, 95);
+    play.title = "Hello, \"World\"".into();
+    play.offline = true;
+    store::insert_play(&conn, &play, 3_600).unwrap();
+    store::insert_play(&conn, &stat_play(1, 2, 3, 20_800, 0, 31), 0).unwrap();
+    let csv = store::csv(&conn).unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(
+        lines[0],
+        "played_at_utc,played_at_local,track_id,title,artist_id,artist,album_id,album,cover_md5,\
+         seconds_listened,duration,source,offline"
+    );
+    // Oldest first.
+    assert_eq!(
+        lines[1],
+        "2026-12-13T00:00:00Z,2026-12-13T00:00:00,1,Track 1,2,Artist 2,3,Album 3,cover3,31,200,\
+         album,false"
+    );
+    assert_eq!(
+        lines[2],
+        "2026-12-17T09:00:00Z,2026-12-17T10:00:00,7,\"Hello, \"\"World\"\"\",8,Artist 8,9,Album 9,\
+         cover9,95,200,album,true"
+    );
+    assert_eq!(lines.len(), 3);
+}
+
+#[tokio::test]
+async fn listening_is_recorded_then_cleared_after_asking() {
+    use crate::stats::{Period, StatsMsg};
+    let mut app = logged_in(Settings::default()).await;
+    let album = app.playback.queue.clone();
+    assert!(album.len() >= 3);
+    let event = |e: PlayerEvent| Message::Backend(BackendEvent::Player(e));
+    send(
+        &mut app,
+        Message::PlayCollection(Collection::Mix("flow".into()), false),
+    )
+    .await;
+    // What the mock started with, before Flow, is done with.
+    send(&mut app, event(PlayerEvent::TrackChanged(None))).await;
+    for (track, heard_ms) in album.iter().take(3).zip([40_000u64, 10_000, 31_000]) {
+        let duration_ms = u64::from(track.duration_secs) * 1000;
+        send(
+            &mut app,
+            event(PlayerEvent::TrackChanged(Some(Box::new(track.clone())))),
+        )
+        .await;
+        send(&mut app, event(PlayerEvent::Playing(true))).await;
+        let mut at = 0;
+        while at <= heard_ms {
+            send(
+                &mut app,
+                event(PlayerEvent::Position {
+                    position_ms: at,
+                    duration_ms,
+                }),
+            )
+            .await;
+            at += 250;
+        }
+    }
+    send(&mut app, event(PlayerEvent::TrackChanged(None))).await;
+    let report = stats_report(&app, Period::Week).await;
+    assert_eq!((report.plays, report.skips), (2, 1));
+    assert_eq!(report.seconds, 40 + 31);
+    let csv = app.stats.recorder.clone().csv().await.unwrap();
+    assert!(csv.lines().skip(1).all(|l| l.contains(",flow,")), "{csv}");
+
+    // Turned off, nothing more is recorded.
+    send(&mut app, Message::Settings(SettingsMsg::RecordStats(false))).await;
+    send(
+        &mut app,
+        event(PlayerEvent::TrackChanged(Some(Box::new(album[0].clone())))),
+    )
+    .await;
+    for at in (0..=60_000).step_by(250) {
+        send(
+            &mut app,
+            event(PlayerEvent::Position {
+                position_ms: at,
+                duration_ms: 200_000,
+            }),
+        )
+        .await;
+    }
+    send(&mut app, event(PlayerEvent::TrackChanged(None))).await;
+    assert_eq!(stats_report(&app, Period::Week).await.plays, 2);
+
+    // The page shows them; its top tracks play.
+    send(&mut app, Message::Navigate(Route::Stats)).await;
+    let shown = app.stats.report.get().unwrap();
+    assert_eq!(shown.plays, 2);
+    send(&mut app, Message::PlayFrom(TrackSource::Stats, 0)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.queue.len(), 2);
+
+    send(&mut app, Message::Stats(StatsMsg::AskClear)).await;
+    assert!(matches!(app.dialog, Some(Dialog::ClearStats)));
+    send(&mut app, Message::CloseDialog).await;
+    assert_eq!(
+        stats_report(&app, Period::All).await.plays,
+        2,
+        "not without asking"
+    );
+    send(&mut app, Message::Stats(StatsMsg::AskClear)).await;
+    send(&mut app, Message::Stats(StatsMsg::Clear)).await;
+    assert!(app.dialog.is_none());
+    let cleared = stats_report(&app, Period::All).await;
+    assert_eq!((cleared.plays, cleared.skips, cleared.ever), (0, 0, false));
+    assert_eq!(app.stats.report.get().unwrap().plays, 0);
+    assert!(app.toasts.iter().any(|t| t.kind == ToastKind::Success));
+}
+
+#[tokio::test]
+async fn the_stats_page_and_its_settings_render() {
+    use crate::stats::calendar::DAY;
+    use crate::stats::listening::Note;
+    use crate::stats::store::Play;
+    use crate::stats::{unix_now, Period, StatsMsg};
+    let mut screens = Screens::new().await;
+    for (look, theme, language) in [LOOKS[0], LOOKS[1]] {
+        let mut settings = Settings::default();
+        settings.appearance.theme = theme;
+        settings.language = language;
+        let mut app = logged_in(settings).await;
+
+        // Nothing yet: a friendly word.
+        send(&mut app, Message::Navigate(Route::Stats)).await;
+        assert!(!app.stats.report.get().unwrap().ever);
+        screens.draw(&app, &format!("{look}-stats-empty"));
+
+        // A few weeks of listening, more of the first tracks.
+        let tracks = app.playback.queue.clone();
+        let now = unix_now();
+        for (i, track) in tracks.iter().enumerate().take(12) {
+            for k in 0..(14 - i) as i64 {
+                let ts =
+                    now - ((k * 3 + i as i64) % 26) * DAY - (k * 7_919 + i as i64 * 3_571) % 40_000;
+                let play = Play {
+                    seconds: track
+                        .duration_secs
+                        .min(240)
+                        .saturating_sub((k as u32 % 4) * 20),
+                    ..Play::of(track, ts, "album", false)
+                };
+                app.stats.recorder.note(Note::Play(play));
+            }
+        }
+        for period in Period::ALL {
+            send(&mut app, Message::Stats(StatsMsg::Period(period))).await;
+            let report = app.stats.report.get().unwrap();
+            assert_eq!(report.period, period);
+            assert!(report.plays > 0);
+            show(&mut app).await;
+            screens.draw(&app, &format!("{look}-stats-{period:?}"));
+        }
+        let window = app.main_window.unwrap();
+        let whole = Size::new(main_window_settings().size.width, 2_800.0);
+        screens.draw_window(&app, &format!("{look}-stats-whole"), window, whole);
+
+        // "Gérer dans Réglages › Confidentialité".
+        send(&mut app, Message::Stats(StatsMsg::OpenSettings)).await;
+        assert_eq!(app.history.current(), &Route::Settings);
+        assert_eq!(app.settings_section, SettingsSection::Privacy);
+        screens.draw(&app, &format!("{look}-settings-privacy"));
+        send(&mut app, Message::Stats(StatsMsg::AskClear)).await;
+        screens.draw(&app, &format!("{look}-dialog-clear-stats"));
     }
 }
