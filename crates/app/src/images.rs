@@ -1,11 +1,13 @@
 //! Artwork in memory: image handles, least recently shown out first, plus each picture's
-//! dominant colour (for the dynamic accent and header gradients).
+//! dominant colour (for header gradients and tints). The dynamic accent reads their pixels: see
+//! [`crate::ui::accent`].
 //!
 //! Pictures load when they come into view: [`crate::ui::widgets::cover::art`] asks for what it
 //! misses with [`Message::WantPicture`]. The backend keeps them on disk, so that one evicted
 //! here comes back at once.
 use crate::app::Message;
 use crate::backend::{BackendHandle, RgbaImage};
+use crate::ui::accent::Pixels;
 use dz_core::Picture;
 use iced::widget::image::Handle;
 use iced::{Color, Task};
@@ -102,6 +104,28 @@ impl Images {
         self.colors.get(&picture.md5).copied()
     }
 
+    /// The decoded pixels of the picture `md5`, the cover rather than the thumbnail, shared
+    /// rather than copied.
+    pub fn pixels(&self, md5: &str) -> Option<Pixels> {
+        [Detail::Full, Detail::Thumb]
+            .into_iter()
+            .find_map(
+                |detail| match &self.entries.get(&(md5.to_owned(), detail))?.handle {
+                    Handle::Rgba {
+                        width,
+                        height,
+                        pixels,
+                        ..
+                    } => Some(Pixels {
+                        width: *width,
+                        height: *height,
+                        rgba: Arc::new(pixels.clone()),
+                    }),
+                    _ => None,
+                },
+            )
+    }
+
     /// Fetches a picture unless it is there or on its way.
     pub fn want(
         &mut self,
@@ -189,50 +213,6 @@ pub fn dominant_color(image: &RgbaImage) -> Color {
         .unwrap_or(Color::from_rgb(0.4, 0.3, 0.6))
 }
 
-/// Makes an artwork colour usable as an accent: saturated enough, mid lightness.
-pub fn accentify(color: Color) -> Color {
-    let (h, s, l) = to_hsl(color);
-    from_hsl(h, s.max(0.55), l.clamp(0.52, 0.64))
-}
-
-fn to_hsl(c: Color) -> (f32, f32, f32) {
-    let max = c.r.max(c.g).max(c.b);
-    let min = c.r.min(c.g).min(c.b);
-    let l = (max + min) / 2.0;
-    if (max - min).abs() < f32::EPSILON {
-        return (0.0, 0.0, l);
-    }
-    let d = max - min;
-    let s = if l > 0.5 {
-        d / (2.0 - max - min)
-    } else {
-        d / (max + min)
-    };
-    let h = if max == c.r {
-        ((c.g - c.b) / d).rem_euclid(6.0)
-    } else if max == c.g {
-        (c.b - c.r) / d + 2.0
-    } else {
-        (c.r - c.g) / d + 4.0
-    };
-    (h * 60.0, s, l)
-}
-
-fn from_hsl(h: f32, s: f32, l: f32) -> Color {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = l - c / 2.0;
-    let (r, g, b) = match (h / 60.0) as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    Color::from_rgb(r + m, g + m, b + m)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,14 +277,5 @@ mod tests {
         assert_eq!(exact(&images, Detail::Thumb), Some(true));
         images.insert(("a".into(), Detail::Full), image);
         assert_eq!(exact(&images, Detail::Full), Some(true));
-    }
-
-    #[test]
-    fn accentify_keeps_hue_and_brightens() {
-        let dark_red = Color::from_rgb(0.2, 0.02, 0.02);
-        let a = accentify(dark_red);
-        assert!(a.r > a.g && a.r > a.b);
-        let (_, s, l) = to_hsl(a);
-        assert!(s >= 0.54 && (0.51..=0.65).contains(&l));
     }
 }

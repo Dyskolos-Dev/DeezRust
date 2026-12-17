@@ -2265,3 +2265,236 @@ async fn the_command_palette_draws_over_the_window() {
         screens.draw(&app, &format!("{look}-palette-nothing"));
     }
 }
+
+/// A `side` × `side` cover painted by `paint(x, y)`.
+fn cover_of(side: u32, paint: impl Fn(u32, u32) -> [u8; 3]) -> crate::backend::RgbaImage {
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let [r, g, b] = paint(x, y);
+            pixels.extend([r, g, b, 255]);
+        }
+    }
+    crate::backend::RgbaImage {
+        width: side,
+        height: side,
+        pixels,
+    }
+}
+
+fn vibrant_of(image: &crate::backend::RgbaImage) -> Option<Color> {
+    crate::ui::accent::vibrant(image.width, image.height, &image.pixels)
+}
+
+#[test]
+fn a_red_cover_gives_a_red_accent() {
+    // Red, darker toward the bottom, with a black frame.
+    let red = cover_of(300, |x, y| {
+        if x < 20 || y < 20 || x >= 280 || y >= 280 {
+            [5, 5, 5]
+        } else {
+            [(230 - y / 3) as u8, 30, 40]
+        }
+    });
+    let c = vibrant_of(&red).expect("a colour");
+    assert!(c.r > 0.6 && c.r > c.g + 0.3 && c.r > c.b + 0.3, "{c:?}");
+}
+
+#[test]
+fn a_vivid_patch_wins_over_a_grey_cover() {
+    // Three quarters grey, one quarter blue: the blue, not a grey, is the accent.
+    let cover = cover_of(128, |x, _| {
+        if x < 96 {
+            [120, 120, 124]
+        } else {
+            [30, 90, 220]
+        }
+    });
+    let c = vibrant_of(&cover).expect("a colour");
+    assert!(c.b > c.r + 0.25 && c.b > c.g, "{c:?}");
+}
+
+#[test]
+fn grey_black_and_white_covers_have_no_colour() {
+    let greys = cover_of(64, |x, y| {
+        let v = (40 + (x + y) * 2).min(250) as u8;
+        [v, v, v.saturating_add(3)]
+    });
+    let black = cover_of(64, |_, _| [8, 6, 10]);
+    let white = cover_of(64, |_, _| [250, 248, 245]);
+    // A speck of colour (a logo, one percent of the cover) does not make it colourful.
+    let speck = cover_of(100, |x, y| {
+        if x < 10 && y < 10 {
+            [220, 30, 30]
+        } else {
+            [90, 90, 90]
+        }
+    });
+    for (name, cover) in [
+        ("greys", greys),
+        ("black", black),
+        ("white", white),
+        ("speck", speck),
+    ] {
+        assert_eq!(vibrant_of(&cover), None, "{name}");
+    }
+    let empty = crate::backend::RgbaImage {
+        width: 0,
+        height: 0,
+        pixels: Vec::new(),
+    };
+    assert_eq!(vibrant_of(&empty), None);
+}
+
+/// Whatever the cover, its accent reads at 3:1 on the window, the panels and the cards of
+/// every theme, dark and light; and the palette keeps it as it is (its hue stays the cover's).
+#[test]
+fn dynamic_accents_read_on_every_theme() {
+    use crate::ui::accent::{fit, MARK_CONTRAST};
+    let flat = |rgb: [u8; 3]| cover_of(32, move |_, _| rgb);
+    let covers = [
+        flat([250, 230, 40]),  // yellow: too light for Clair
+        flat([20, 30, 110]),   // navy: too dark for the dark themes
+        flat([210, 30, 40]),   // red
+        flat([250, 170, 200]), // pink
+        flat([20, 90, 40]),    // forest green
+        flat([0, 200, 220]),   // cyan
+    ];
+    for cover in &covers {
+        let color = vibrant_of(cover).expect("a colour");
+        for preset in palette::ALL {
+            let fitted = fit(color, preset);
+            for ground in [preset.bg, preset.surface, preset.card] {
+                let c = theme::contrast(fitted, ground);
+                assert!(c >= MARK_CONTRAST, "{color:?} on {}: {c:.2}", preset.name);
+            }
+            assert_eq!(Pal::new(preset, fitted).accent, fitted, "{}", preset.name);
+        }
+    }
+}
+
+/// Plays `md5`'s cover from now on, without letting the tasks run: they are returned.
+fn play_cover(app: &mut App, md5: &str) -> Task<Message> {
+    let mut track = app.playback.track.clone().expect("a track is playing");
+    track.id += 7_777;
+    track.album.cover = dz_core::Picture {
+        md5: md5.into(),
+        kind: "cover".into(),
+    };
+    app.update(Message::Backend(BackendEvent::Player(
+        PlayerEvent::TrackChanged(Some(Box::new(track))),
+    )))
+}
+
+#[tokio::test]
+async fn the_accent_fades_to_the_next_cover_once_it_is_known() {
+    let mut app = logged_in(Settings::default()).await;
+    let first = app.playback.track.as_ref().unwrap().album.cover.md5.clone();
+    assert!(app.dynamic_accent.known(&first).flatten().is_some());
+    let old = app.accent();
+    assert!(!app.dynamic_accent.fading());
+
+    // While the next cover loads, the accent stays.
+    let loading = play_cover(&mut app, "accent-next-cover");
+    assert_eq!(app.accent(), old);
+    settle(&mut app, loading).await;
+    let new = app.dynamic_accent.known("accent-next-cover").flatten();
+    assert!(new.is_some(), "the cover was looked at");
+    // Known: it fades, from where it was.
+    assert!(app.dynamic_accent.fading());
+    assert_eq!(app.accent(), old);
+    let start = Instant::now();
+    send(&mut app, Message::Tick(start + crate::ui::accent::FADE / 2)).await;
+    let half = app.accent();
+    assert_ne!(half, old);
+    send(&mut app, Message::Tick(start + crate::ui::accent::FADE * 2)).await;
+    assert!(!app.dynamic_accent.fading());
+    let end = app.accent();
+    assert_ne!(end, old);
+    assert_ne!(half, end);
+    assert_eq!(end, crate::ui::accent::fit(new.unwrap(), app.preset()));
+
+    // Back to the first cover: known already, it fades at once, without looking again.
+    let back = play_cover(&mut app, &first);
+    assert!(app.dynamic_accent.fading());
+    settle(&mut app, back).await;
+    send(
+        &mut app,
+        // The clock is ahead already: the last tick was in the future.
+        Message::Tick(Instant::now() + crate::ui::accent::FADE * 10),
+    )
+    .await;
+    assert!(!app.dynamic_accent.fading());
+    assert_eq!(app.accent(), old);
+}
+
+#[tokio::test]
+async fn a_dull_cover_gives_the_chosen_accent() {
+    let mut app = logged_in(Settings::default()).await;
+    let chosen = theme::parse_hex(&app.settings.appearance.accent).unwrap();
+    assert_ne!(app.accent(), chosen);
+    // The picture never comes: the cover's colour is told instead.
+    drop(play_cover(&mut app, "accent-grey-cover"));
+    send(
+        &mut app,
+        Message::AccentExtracted("accent-grey-cover".into(), None),
+    )
+    .await;
+    send(
+        &mut app,
+        Message::Tick(Instant::now() + crate::ui::accent::FADE * 2),
+    )
+    .await;
+    assert_eq!(app.accent(), chosen);
+}
+
+#[tokio::test]
+async fn without_animations_the_accent_changes_at_once() {
+    let mut settings = Settings::default();
+    settings.appearance.animations = false;
+    let mut app = logged_in(settings).await;
+    let old = app.accent();
+    let next = play_cover(&mut app, "accent-next-cover");
+    settle(&mut app, next).await;
+    assert!(!app.dynamic_accent.fading());
+    assert_ne!(app.accent(), old);
+}
+
+#[tokio::test]
+async fn turning_the_dynamic_accent_on_shows_the_cover_at_once() {
+    let mut settings = Settings::default();
+    settings.appearance.dynamic_accent = false;
+    let mut app = logged_in(settings).await;
+    let chosen = theme::parse_hex(&app.settings.appearance.accent).unwrap();
+    assert_eq!(app.accent(), chosen);
+    send(
+        &mut app,
+        Message::Settings(SettingsMsg::DynamicAccent(true)),
+    )
+    .await;
+    assert!(!app.dynamic_accent.fading());
+    assert_ne!(app.accent(), chosen);
+    // The Appearance page shows it at work.
+    send(&mut app, Message::Navigate(Route::Settings)).await;
+    send(
+        &mut app,
+        Message::SettingsSection(SettingsSection::Appearance),
+    )
+    .await;
+    let mut ui = simulate(&app);
+    ui.find(theme::to_hex(app.accent()).as_str())
+        .expect("the preview line shows the accent");
+}
+
+#[test]
+fn the_dynamic_accent_setting_round_trips() {
+    let mut s = Settings::default();
+    assert!(s.appearance.dynamic_accent, "on by default");
+    s.appearance.dynamic_accent = false;
+    let json = serde_json::to_string(&s).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    assert_eq!(Settings::import(&s.export(), &Settings::default()), Ok(s));
+    // Files from before it keep loading, with it on.
+    let old: Settings = serde_json::from_str(r##"{"appearance":{"accent":"#14B8A6"}}"##).unwrap();
+    assert!(old.appearance.dynamic_accent);
+}

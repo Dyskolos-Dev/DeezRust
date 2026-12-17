@@ -23,6 +23,7 @@ use crate::instance::Instance;
 use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
+use crate::ui::accent::DynamicAccent;
 use crate::ui::brand::{self, AppIcon};
 use crate::ui::command_palette::{CommandPalette, PaletteMsg};
 use crate::ui::dialog::{Dialog, PlaylistMsg};
@@ -331,6 +332,8 @@ pub enum Message {
     /// An artwork came into view.
     WantPicture(Picture, Detail),
     Picture(images::Key, BackendResult<Arc<RgbaImage>>),
+    /// The colour of the cover `md5`, for the dynamic accent; `None` when it is grey.
+    AccentExtracted(String, Option<Color>),
 
     // Navigation.
     /// The main area scrolled to this offset.
@@ -498,6 +501,8 @@ pub struct App {
     pub update_wanted: bool,
     pub devices: Loadable<Vec<String>>,
     pub images: Images,
+    /// The accent taken from the cover playing.
+    pub dynamic_accent: DynamicAccent,
     pub toasts: Vec<Toast>,
     pub next_toast: u64,
     pub settings_section: SettingsSection,
@@ -605,6 +610,7 @@ impl App {
             update_wanted: false,
             devices: Loadable::Loading,
             images: Images::default(),
+            dynamic_accent: DynamicAccent::default(),
             toasts: Vec::new(),
             next_toast: 0,
             settings_section: SettingsSection::Appearance,
@@ -674,17 +680,12 @@ impl App {
     /// The accent: the current cover's colour when the dynamic accent is on and known, the
     /// chosen one otherwise.
     pub fn accent(&self) -> Color {
-        if self.settings.appearance.dynamic_accent {
-            if let Some(color) = self
-                .playback
-                .track
-                .as_ref()
-                .and_then(|t| self.images.color(&t.album.cover))
-            {
-                return images::accentify(color);
-            }
+        let chosen =
+            theme::parse_hex(&self.settings.appearance.accent).unwrap_or(theme::DEFAULT_ACCENT);
+        if !self.settings.appearance.dynamic_accent {
+            return chosen;
         }
-        theme::parse_hex(&self.settings.appearance.accent).unwrap_or(theme::DEFAULT_ACCENT)
+        self.dynamic_accent.color(self.preset(), chosen)
     }
 
     pub fn pal(&self) -> Pal {
@@ -800,6 +801,9 @@ impl App {
             self.command_palette
                 .subscriptions(self.settings.appearance.animations),
         );
+        if self.dynamic_accent.fading() {
+            subs.push(window::frames().map(Message::Tick));
+        }
         if matches!(self.session, Session::Unreachable(_)) {
             subs.push(time::every(RETRY_SESSION).map(|_| Message::RetrySession));
         }
