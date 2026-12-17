@@ -4,6 +4,7 @@ use crate::backend::UpdateStatus;
 use crate::pages;
 use crate::route::Route;
 use crate::ui::brand;
+use crate::ui::command_palette;
 use crate::ui::dialog::{self, PlaylistMsg};
 use crate::ui::style;
 use crate::ui::theme::{alpha, layout, radius, size, space, SEMIBOLD};
@@ -35,6 +36,7 @@ pub fn view(app: &App) -> Element<'_> {
     let dialog = app.dialog.as_ref().map(|d| dialog::view(app, &cx, d));
     stack![screen]
         .push(dialog)
+        .push(command_palette::view(app, &cx))
         .push(toasts(&cx, &app.toasts))
         .into()
 }

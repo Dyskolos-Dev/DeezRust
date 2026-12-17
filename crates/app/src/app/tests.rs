@@ -8,6 +8,7 @@
 use super::*;
 use crate::backend::mock::MockBackend;
 use crate::backend::{episode_track, DownloadState, PlayerEvent};
+use crate::ui::command_palette::{self, Act, Command, Group, PaletteMsg};
 use crate::ui::dialog::Dialog;
 use dz_core::settings::{
     AppIcon, Appearance, Language, StartPage, ThemePreset, UpdateChannel, WindowBackdrop,
@@ -1952,4 +1953,315 @@ fn orders_survive_a_round_trip_and_old_files_keep_deezer_order() {
         new_app(back).sort_order(SortList::Playlists),
         SortOrder::by(SortKey::Title).flipped()
     );
+}
+
+fn palette(msg: PaletteMsg) -> Message {
+    Message::CommandPalette(msg)
+}
+
+/// Opens the command palette with Ctrl+K and lets it finish appearing.
+async fn open_palette(app: &mut App) {
+    use keyboard::{Key, Modifiers};
+    send(app, key(Key::Character("k".into()), Modifiers::CTRL)).await;
+    assert!(app.command_palette.is_open());
+    send(app, Message::Tick(Instant::now() + Duration::from_secs(1))).await;
+}
+
+/// Types `query` in the palette; Deezer is asked once it rests.
+async fn type_in_palette(app: &mut App, query: &str) {
+    send(app, palette(PaletteMsg::Query(query.into()))).await;
+}
+
+fn palette_index(app: &App, wanted: impl Fn(&command_palette::Entry) -> bool) -> usize {
+    let entries = command_palette::entries(app);
+    entries
+        .iter()
+        .position(wanted)
+        .expect("the palette offers it")
+}
+
+#[tokio::test]
+async fn the_command_palette_opens_closes_and_keeps_the_keys() {
+    use keyboard::{key::Named, Key, Modifiers};
+    let mut app = logged_in(Settings::default()).await;
+    let none = Modifiers::empty();
+    open_palette(&mut app).await;
+
+    // Space is for its field, not for the player.
+    let playing = app.playback.playing;
+    send(&mut app, key(Key::Named(Named::Space), none)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.playing, playing);
+
+    // Esc closes it; it fades out, then goes.
+    send(&mut app, key(Key::Named(Named::Escape), none)).await;
+    assert!(!app.command_palette.is_open());
+    assert!(app.command_palette.shown.is_some());
+    send(
+        &mut app,
+        Message::Tick(Instant::now() + Duration::from_secs(1)),
+    )
+    .await;
+    assert!(app.command_palette.shown.is_none());
+
+    // Ctrl+P opens it too, and Ctrl+K again closes it.
+    send(&mut app, key(Key::Character("p".into()), Modifiers::CTRL)).await;
+    assert!(app.command_palette.is_open());
+    send(&mut app, key(Key::Character("k".into()), Modifiers::CTRL)).await;
+    assert!(!app.command_palette.is_open());
+
+    // A click outside closes it, a click on an entry runs that entry.
+    open_palette(&mut app).await;
+    let size = main_window_settings().size;
+    let mut ui = simulate(&app);
+    ui.point_at(iced::Point::new(40.0, size.height - 40.0));
+    ui.simulate(press(iced::mouse::Button::Left));
+    let messages: Vec<_> = ui
+        .into_messages()
+        .filter(|m| !matches!(m, Message::WantPicture(..)))
+        .collect();
+    assert!(
+        matches!(messages[..], [Message::CommandPalette(PaletteMsg::Close)]),
+        "{messages:?}"
+    );
+    let mut ui = simulate(&app);
+    ui.click(app.i18n.t("command.play_pause"))
+        .expect("the first suggestion");
+    let messages: Vec<_> = ui
+        .into_messages()
+        .filter(|m| !matches!(m, Message::WantPicture(..)))
+        .collect();
+    assert!(
+        matches!(
+            messages[..],
+            [Message::CommandPalette(PaletteMsg::Click(0))]
+        ),
+        "{messages:?}"
+    );
+
+    // Without animations it goes at once.
+    send(&mut app, palette(PaletteMsg::Close)).await;
+    app.settings.appearance.animations = false;
+    send(&mut app, palette(PaletteMsg::Toggle)).await;
+    send(&mut app, palette(PaletteMsg::Close)).await;
+    assert!(app.command_palette.shown.is_none());
+}
+
+#[tokio::test]
+async fn the_command_palette_ranks_what_is_typed_and_enter_runs_it() {
+    use keyboard::{key::Named, Key, Modifiers};
+    let mut settings = Settings {
+        language: Language::French,
+        ..Settings::default()
+    };
+    settings.appearance.theme = ThemePreset::Dark;
+    let mut app = logged_in(settings).await;
+    let enter = || key(Key::Named(Named::Enter), Modifiers::empty());
+
+    // A page.
+    open_palette(&mut app).await;
+    type_in_palette(&mut app, "histo").await;
+    let first = command_palette::entries(&app).remove(0);
+    assert_eq!(first.command, Command::Go(Route::History));
+    assert_eq!(first.label, "Historique");
+    send(&mut app, enter()).await;
+    assert!(!app.command_palette.is_open());
+    assert_eq!(app.history.current(), &Route::History);
+
+    // A quick setting, accents and case aside.
+    open_palette(&mut app).await;
+    type_in_palette(&mut app, "THEME oled").await;
+    let first = command_palette::entries(&app).remove(0);
+    assert_eq!(first.command, Command::Theme(ThemePreset::Oled));
+    send(&mut app, enter()).await;
+    assert_eq!(app.settings.appearance.theme, ThemePreset::Oled);
+
+    // A settings tab: the settings, on that tab.
+    open_palette(&mut app).await;
+    type_in_palette(&mut app, "réglages discord").await;
+    let first = command_palette::entries(&app).remove(0);
+    assert_eq!(first.command, Command::Section(SettingsSection::Discord));
+    send(&mut app, enter()).await;
+    assert_eq!(app.history.current(), &Route::Settings);
+    assert_eq!(app.settings_section, SettingsSection::Discord);
+
+    // An action of the player.
+    send(&mut app, Message::Player(PlayerCommand::TogglePause)).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.index, Some(0));
+    open_palette(&mut app).await;
+    type_in_palette(&mut app, "suivant").await;
+    let first = command_palette::entries(&app).remove(0);
+    assert_eq!(first.command, Command::Act(Act::Next));
+    assert_eq!(first.shortcut, Some("Ctrl+→"));
+    send(&mut app, enter()).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.index, Some(1));
+
+    // One of the user's playlists: Enter opens it, Shift+Enter plays it.
+    let playlist = app.library.playlists.get().unwrap()[0].clone();
+    for play in [false, true] {
+        open_palette(&mut app).await;
+        type_in_palette(&mut app, &playlist.title).await;
+        let index = palette_index(&app, |e| {
+            e.group == Group::Playlists
+                && matches!(&e.command, Command::Playlist(p) if p.id == playlist.id)
+        });
+        app.command_palette.shown.as_mut().unwrap().selected = index;
+        let modifiers = if play {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        send(&mut app, key(Key::Named(Named::Enter), modifiers)).await;
+        sync(&mut app).await;
+    }
+    assert_eq!(app.history.current(), &Route::Playlist(playlist.id));
+    let tracks = app.backend.playlist(playlist.id).await.unwrap().tracks;
+    let ids = |tracks: &[Track]| tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    assert_eq!(ids(&app.playback.queue), ids(&tracks));
+
+    // What was run comes back first, with nothing typed.
+    open_palette(&mut app).await;
+    let entries = command_palette::entries(&app);
+    assert_eq!(entries[0].group, Group::Recent);
+    assert!(matches!(&entries[0].command, Command::Playlist(p) if p.id == playlist.id));
+    assert!(entries.iter().any(|e| e.group == Group::Suggestions));
+    let recent = entries.iter().filter(|e| e.group == Group::Recent).count();
+    assert_eq!(recent, 5, "the five last, each once");
+}
+
+#[tokio::test]
+async fn the_command_palette_selection_wraps_and_tab_changes_group() {
+    use keyboard::{key::Named, Key, Modifiers};
+    let mut app = logged_in(Settings::default()).await;
+    let none = Modifiers::empty();
+    let selected = |app: &App| app.command_palette.shown.as_ref().unwrap().selected;
+
+    // Something run once: "recent" then "suggestions".
+    open_palette(&mut app).await;
+    type_in_palette(&mut app, "albums").await;
+    send(&mut app, key(Key::Named(Named::Enter), none)).await;
+    open_palette(&mut app).await;
+    let entries = command_palette::entries(&app);
+    let groups: Vec<_> = entries.iter().map(|e| e.group).collect();
+    assert_eq!(groups[0], Group::Recent);
+    assert!(groups[1..].iter().all(|g| *g == Group::Suggestions));
+    let last = entries.len() - 1;
+
+    assert_eq!(selected(&app), 0);
+    send(&mut app, key(Key::Named(Named::ArrowUp), none)).await;
+    assert_eq!(selected(&app), last);
+    send(&mut app, key(Key::Named(Named::ArrowDown), none)).await;
+    assert_eq!(selected(&app), 0);
+    send(&mut app, key(Key::Named(Named::ArrowDown), none)).await;
+    assert_eq!(selected(&app), 1);
+
+    send(&mut app, key(Key::Named(Named::Tab), none)).await;
+    assert_eq!(selected(&app), 0, "round to the first group");
+    send(&mut app, key(Key::Named(Named::Tab), none)).await;
+    assert_eq!(selected(&app), 1);
+    send(&mut app, key(Key::Named(Named::Tab), Modifiers::SHIFT)).await;
+    assert_eq!(selected(&app), 0);
+
+    // Typing starts from the top again.
+    send(&mut app, key(Key::Named(Named::ArrowDown), none)).await;
+    type_in_palette(&mut app, "a").await;
+    assert_eq!(selected(&app), 0);
+}
+
+#[tokio::test]
+async fn the_command_palette_asks_deezer_once_typing_rests() {
+    use keyboard::{key::Named, Key, Modifiers};
+    let mut app = logged_in(Settings::default()).await;
+    open_palette(&mut app).await;
+    let deezer = |app: &App| app.command_palette.shown.as_ref().unwrap().deezer.clone();
+
+    // One letter is not enough to ask.
+    let short = app.update(palette(PaletteMsg::Query("l".into())));
+    settle(&mut app, short).await;
+    assert!(deezer(&app).is_none());
+
+    // Typed quickly: nothing is asked until it rests, then only the last query is.
+    let typed: Vec<_> = ["lu", "lun", "lune"]
+        .into_iter()
+        .map(|q| app.update(palette(PaletteMsg::Query(q.into()))))
+        .collect();
+    assert!(deezer(&app).is_none());
+    let older = app.command_palette.generation - 1;
+    let stale = app.update(palette(PaletteMsg::Fire(older)));
+    assert!(
+        task::into_stream(stale).is_none(),
+        "an older query is dropped"
+    );
+    settle(&mut app, Task::batch(typed)).await;
+    let (query, found) = deezer(&app).expect("Deezer was asked");
+    assert_eq!(query, "lune");
+    let found = found.get().expect("Deezer answered").clone();
+    assert!(!found.tracks.is_empty());
+
+    // Its tracks come last, and Enter plays one.
+    let entries = command_palette::entries(&app);
+    assert_eq!(entries.last().unwrap().group, Group::Deezer);
+    let index = palette_index(&app, |e| matches!(e.command, Command::Track(_)));
+    let Command::Track(track) = &entries[index].command else {
+        unreachable!()
+    };
+    app.command_palette.shown.as_mut().unwrap().selected = index;
+    send(&mut app, key(Key::Named(Named::Enter), Modifiers::empty())).await;
+    sync(&mut app).await;
+    assert_eq!(app.playback.track.as_ref().map(|t| t.id), Some(track.id));
+
+    // An answer to an older query is dropped.
+    open_palette(&mut app).await;
+    let generation = app.command_palette.generation;
+    type_in_palette(&mut app, "zzzz").await;
+    send(
+        &mut app,
+        palette(PaletteMsg::Found(generation, Box::new(Ok(found.clone())))),
+    )
+    .await;
+    let (query, _) = deezer(&app).unwrap();
+    assert_eq!(query, "zzzz");
+    assert!(!command_palette::entries(&app)
+        .iter()
+        .any(|e| e.group == Group::Deezer));
+}
+
+/// `DEEZRUST_SNAPSHOTS=<dir> cargo test -p deezrust the_command_palette_draws` writes these.
+#[tokio::test]
+async fn the_command_palette_draws_over_the_window() {
+    let mut screens = Screens::new().await;
+    for (look, theme, language) in [LOOKS[0], LOOKS[1]] {
+        let mut settings = Settings {
+            language,
+            ..Settings::default()
+        };
+        settings.appearance.theme = theme;
+        let mut app = logged_in(settings).await;
+        send(&mut app, Message::Player(PlayerCommand::TogglePause)).await;
+        sync(&mut app).await;
+
+        // Appearing: drawn half there.
+        let _open = app.update(palette(PaletteMsg::Toggle));
+        let half = Instant::now() + Duration::from_millis(40);
+        send(&mut app, Message::Tick(half)).await;
+        screens.draw(&app, &format!("{look}-palette-opening"));
+
+        send(
+            &mut app,
+            Message::Tick(Instant::now() + Duration::from_secs(1)),
+        )
+        .await;
+        show(&mut app).await;
+        screens.draw(&app, &format!("{look}-palette-start"));
+        type_in_palette(&mut app, "lune").await;
+        show(&mut app).await;
+        screens.draw(&app, &format!("{look}-palette-lune"));
+        type_in_palette(&mut app, "re").await;
+        show(&mut app).await;
+        screens.draw(&app, &format!("{look}-palette-re"));
+        type_in_palette(&mut app, "zzzz").await;
+        screens.draw(&app, &format!("{look}-palette-nothing"));
+    }
 }

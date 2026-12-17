@@ -24,6 +24,7 @@ use crate::pages::search::SearchTab;
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::{History, Route};
 use crate::ui::brand::{self, AppIcon};
+use crate::ui::command_palette::{CommandPalette, PaletteMsg};
 use crate::ui::dialog::{Dialog, PlaylistMsg};
 use crate::ui::palette::{self, Preset};
 use crate::ui::theme::{self, Pal};
@@ -315,6 +316,8 @@ pub enum Message {
     Tick(Instant),
     MiniDrag,
     ToggleMini,
+    /// The command palette (Ctrl+K).
+    CommandPalette(PaletteMsg),
     /// Opens a link in the default browser.
     OpenUrl(String),
 
@@ -457,6 +460,8 @@ pub struct App {
     /// How far down the page is scrolled.
     pub scroll: f32,
     pub dialog: Option<Dialog>,
+    /// The command palette (Ctrl+K), and the commands it remembers.
+    pub command_palette: CommandPalette,
     pub home: Loadable<Vec<Section>>,
     pub explore: Loadable<Vec<Section>>,
     pub albums: HashMap<Id, Loadable<Album>>,
@@ -572,6 +577,7 @@ impl App {
             history: History::default(),
             scroll: 0.0,
             dialog: None,
+            command_palette: CommandPalette::default(),
             home: Loadable::Loading,
             explore: Loadable::Loading,
             albums: HashMap::new(),
@@ -790,6 +796,10 @@ impl App {
                 subs.push(time::every(Duration::from_millis(250)).map(Message::Tick));
             }
         }
+        subs.extend(
+            self.command_palette
+                .subscriptions(self.settings.appearance.animations),
+        );
         if matches!(self.session, Session::Unreachable(_)) {
             subs.push(time::every(RETRY_SESSION).map(|_| Message::RetrySession));
         }
