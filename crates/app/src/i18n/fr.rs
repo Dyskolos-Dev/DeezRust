@@ -426,7 +426,20 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("settings.dynamic_accent", "Accent dynamique"),
     (
         "settings.dynamic_accent_desc",
-        "Reprend la couleur de la pochette en cours.",
+        "Reprend la couleur la plus vive de la pochette en cours\u{a0}; l'accent ci-dessus prend le relais pour les pochettes ternes.",
+    ),
+    (
+        "settings.dynamic_accent_idle",
+        "Lancez un titre\u{a0}: l'accent prendra la couleur de sa pochette.",
+    ),
+    (
+        "settings.dynamic_accent_waiting",
+        "Lecture de la pochette de «\u{a0}{title}\u{a0}»…",
+    ),
+    ("settings.dynamic_accent_from", "Couleur tirée de «\u{a0}{title}\u{a0}»."),
+    (
+        "settings.dynamic_accent_dull",
+        "«\u{a0}{title}\u{a0}» n'a pas de couleur vive\u{a0}: l'accent ci-dessus prend le relais.",
     ),
     ("settings.eq", "Égaliseur"),
     ("settings.eq.enabled", "Activer l'égaliseur"),

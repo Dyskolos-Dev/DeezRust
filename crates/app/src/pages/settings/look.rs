@@ -6,11 +6,12 @@ use crate::app::{App, Ctx, Element, Message};
 use crate::ui::brand;
 use crate::ui::palette::{self, Preset};
 use crate::ui::style;
-use crate::ui::theme::{self, size, space, Pal, SEMIBOLD};
+use crate::ui::theme::{self, radius, size, space, Pal, SEMIBOLD};
 use crate::ui::widgets::buttons::{danger, secondary};
 use crate::ui::widgets::controls::{
     group, segmented, segmented_maybe, setting_block, setting_row, toggle_row,
 };
+use crate::ui::widgets::cover::art;
 use crate::ui::widgets::icons::{icon, Icon};
 use dz_core::settings::{AppIcon, StartPage, ThemePreset, WindowBackdrop};
 use iced::widget::{
@@ -24,30 +25,32 @@ const PREVIEW: f32 = 104.0;
 const PER_ROW: usize = 3;
 /// Width of an app icon tile.
 const ICON_TILE: f32 = 112.0;
+/// Side of the cover in the dynamic accent's preview.
+const PREVIEW_COVER: f32 = 36.0;
 
 pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let a = &app.settings.appearance;
-    stack(vec![
-        group(
+    let mut look = vec![
+        themes(app, cx),
+        setting_row(
             cx,
-            cx.t("settings.appearance.look"),
-            vec![
-                themes(app, cx),
-                setting_row(
-                    cx,
-                    cx.t("settings.accent"),
-                    Some(cx.t("settings.accent_desc")),
-                    accent(app, cx),
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.dynamic_accent"),
-                    Some(cx.t("settings.dynamic_accent_desc")),
-                    a.dynamic_accent,
-                    Some(|v| s(SettingsMsg::DynamicAccent(v))),
-                ),
-            ],
+            cx.t("settings.accent"),
+            Some(cx.t("settings.accent_desc")),
+            accent(app, cx),
         ),
+        toggle_row(
+            cx,
+            cx.t("settings.dynamic_accent"),
+            Some(cx.t("settings.dynamic_accent_desc")),
+            a.dynamic_accent,
+            Some(|v| s(SettingsMsg::DynamicAccent(v))),
+        ),
+    ];
+    if a.dynamic_accent {
+        look.push(dynamic_preview(app, cx));
+    }
+    stack(vec![
+        group(cx, cx.t("settings.appearance.look"), look),
         group(
             cx,
             cx.t("settings.appearance.window"),
@@ -278,6 +281,66 @@ fn mock<'a>(preset: &'static Preset, accent: Color, corners: Corners) -> Element
             ..container::Style::default()
         })
         .into()
+}
+
+/// The dynamic accent at work: the cover playing, what was made of it, and the accent as it is
+/// now (fading with the UI when the track changes).
+fn dynamic_preview<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let pal = cx.pal;
+    let (cover, status): (Element<'a>, String) = match &app.playback.track {
+        None => (
+            container(icon(Icon::Music, 16.0).color(pal.faint))
+                .center(PREVIEW_COVER)
+                .style(style::filled(pal.hover, radius::S))
+                .into(),
+            cx.t("settings.dynamic_accent_idle").to_owned(),
+        ),
+        Some(track) => {
+            let md5 = &track.album.cover.md5;
+            let known = if md5.is_empty() {
+                Some(None)
+            } else {
+                app.dynamic_accent.known(md5)
+            };
+            let key = match known {
+                None => "settings.dynamic_accent_waiting",
+                Some(None) => "settings.dynamic_accent_dull",
+                Some(Some(_)) => "settings.dynamic_accent_from",
+            };
+            (
+                art(cx, &track.album.cover, PREVIEW_COVER, radius::S),
+                cx.i18n.tf(key, &[("title", &track.title)]),
+            )
+        }
+    };
+    let samples = row![
+        dot(pal.accent, 14.0),
+        text(theme::to_hex(pal.accent))
+            .size(size::SMALL)
+            .font(SEMIBOLD)
+            .color(pal.accent_text),
+        container(line(pal.accent, 62, 4.0))
+            .width(96)
+            .style(style::filled(pal.border, 2.0)),
+    ]
+    .spacing(space::S)
+    .align_y(Alignment::Center);
+    row![
+        cover,
+        text(status)
+            .size(size::SMALL)
+            .color(pal.muted)
+            .width(Length::Fill),
+        samples,
+    ]
+    .spacing(space::M)
+    .align_y(Alignment::Center)
+    .padding(Padding {
+        top: 0.0,
+        bottom: space::M,
+        ..Padding::ZERO
+    })
+    .into()
 }
 
 fn accent<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {

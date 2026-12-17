@@ -384,7 +384,20 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("settings.dynamic_accent", "Dynamic accent"),
     (
         "settings.dynamic_accent_desc",
-        "Follows the colour of the current cover.",
+        "Follows the most vivid colour of the current cover; the accent above stands in for dull covers.",
+    ),
+    (
+        "settings.dynamic_accent_idle",
+        "Play a track: the accent will take the colour of its cover.",
+    ),
+    (
+        "settings.dynamic_accent_waiting",
+        "Looking at the cover of “{title}”…",
+    ),
+    ("settings.dynamic_accent_from", "Colour taken from “{title}”."),
+    (
+        "settings.dynamic_accent_dull",
+        "“{title}” has no vivid colour: the accent above stands in.",
     ),
     ("settings.eq", "Equaliser"),
     ("settings.eq.enabled", "Enable the equaliser"),

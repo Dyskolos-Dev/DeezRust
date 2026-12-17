@@ -84,6 +84,11 @@ impl App {
             Message::WantPicture(picture, detail) => {
                 self.images.want(&self.backend, &picture, detail)
             }
+            Message::Picture(key, Ok(image)) if self.accent_awaits(&key.0) => {
+                let extract = self.extract_accent(&key.0, &image);
+                Task::batch([extract, self.update(Message::Picture(key, Ok(image)))])
+            }
+            Message::AccentExtracted(md5, color) => self.accent_extracted(md5, color),
             Message::Picture(key, result) => {
                 let current = self
                     .playback
@@ -918,6 +923,7 @@ impl App {
         self.last_tick = Some(now);
         self.phase = (self.phase + elapsed.as_secs_f32()) % 3600.0;
         self.full_screen_tick(now);
+        self.dynamic_accent.tick(now);
         self.toasts
             .retain(|t| now.saturating_duration_since(t.born) < TOAST_LIFETIME);
         if let Some(changed) = self.settings_dirty {
@@ -960,6 +966,7 @@ impl App {
             self.backend.apply_settings(self.settings.clone()),
             Message::Done,
         )];
+        tasks.push(self.sync_accent());
         if self.settings.audio.output_device != before.audio.output_device {
             tasks.push(self.player(PlayerCommand::SetOutputDevice(
                 self.settings.audio.output_device.clone(),
@@ -1321,6 +1328,7 @@ impl App {
                     })
                     .unwrap_or_else(Task::none);
                 self.playback.track = track.map(|t| *t);
+                let picture = Task::batch([picture, self.sync_accent()]);
                 if changed {
                     self.lyric_line = None;
                     return Task::batch([picture, self.fetch_lyrics(), self.refresh_backdrop()]);
