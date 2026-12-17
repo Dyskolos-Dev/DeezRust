@@ -213,6 +213,10 @@ fn centre<'a>(
     interactive: bool,
 ) -> Element<'a> {
     let (side, top) = placement(room);
+    // Without the controls, the cover and the title come down to be centred again.
+    let alone = ((room.height - side - (BELOW - INFO_GAP - CONTROLS)) / 2.0).max(TOP);
+    let top =
+        top + (alone.floor() - top).max(0.0) * fs.recentred(app.settings.appearance.animations);
     let width = info_width(room.width);
     let track = app.playback.track.as_ref();
     let main: Element<'a> = match (track, fs.view) {

@@ -15,6 +15,8 @@ const IDLE: Duration = Duration::from_secs(3);
 const HIDE: Duration = Duration::from_millis(500);
 /// The "up next" panel sliding in or out.
 const SLIDE: Duration = Duration::from_millis(260);
+/// The cover and title gliding back up when the controls come back.
+const REVEAL: Duration = Duration::from_millis(320);
 
 /// What the main area of the full-screen player shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +83,9 @@ pub struct FullScreen {
     pub closing: Option<Instant>,
     /// When the mouse last moved.
     pub moved: Instant,
+    /// When the mouse brought the controls back while they were going or gone, and how far
+    /// down the content was then: it glides back up from there.
+    pub revealed: Option<(Instant, f32)>,
     pub backdrop: Layer,
     /// The backdrop fading out under the new one, and since when.
     pub previous: Option<(Layer, Instant)>,
@@ -97,6 +102,14 @@ fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
 }
 
+fn ease_in_out(t: f32) -> f32 {
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
 impl FullScreen {
     fn new(now: Instant, os: bool, up_next: bool) -> Self {
         Self {
@@ -108,6 +121,7 @@ impl FullScreen {
             opened: now,
             closing: None,
             moved: now,
+            revealed: None,
             backdrop: Layer::Plain,
             previous: None,
             now,
@@ -199,6 +213,26 @@ impl FullScreen {
                 .up_next_moved
                 .is_some_and(|since| progress(since, SLIDE, self.now) < 1.0)
             || (controls > 0.0 && controls < 1.0)
+            || self
+                .revealed
+                .is_some_and(|(since, _)| progress(since, REVEAL, self.now) < 1.0)
+    }
+
+    /// How far the content has moved down to be centred without the controls: 0 with the
+    /// controls, 1 once they are gone. It follows their fade, and glides back up when they come
+    /// back.
+    pub fn recentred(&self, animations: bool) -> f32 {
+        if !animations {
+            return if self.controls(false) > 0.0 { 0.0 } else { 1.0 };
+        }
+        let hiding = 1.0 - self.controls(true);
+        if hiding > 0.0 {
+            return ease_in_out(hiding);
+        }
+        match self.revealed {
+            Some((since, from)) => from * (1.0 - ease_out(progress(since, REVEAL, self.now))),
+            None => 0.0,
+        }
     }
 
     /// When the clock should tick even with nothing moving: to notice that the mouse rests.
@@ -248,6 +282,12 @@ impl App {
             }
             FsMsg::Motion => {
                 if let Some(fs) = &mut self.full_screen {
+                    // Coming back from hidden (or from half-way down): glide up from there.
+                    fs.now = now;
+                    let down = fs.recentred(self.settings.appearance.animations);
+                    if down > 0.0 {
+                        fs.revealed = Some((now, down));
+                    }
                     fs.moved = now;
                     fs.now = now;
                 }
@@ -428,5 +468,39 @@ impl App {
             .enumerate()
             .skip(start)
             .take(count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The controls go: the cover and title come down to the centre with their fade, and glide
+    /// back up, from where they were, when the mouse moves.
+    #[test]
+    fn the_content_is_recentred_without_the_controls() {
+        let start = Instant::now();
+        let mut fs = FullScreen::new(start, false, false);
+        assert_eq!(fs.recentred(true), 0.0);
+        fs.now = start + IDLE + HIDE / 2;
+        let half = fs.recentred(true);
+        assert!(half > 0.0 && half < 1.0, "{half}");
+        fs.now = start + IDLE + HIDE;
+        assert_eq!(fs.recentred(true), 1.0);
+        assert_eq!(fs.recentred(false), 1.0);
+        assert!(!fs.animating(true), "nothing moves once centred");
+
+        // The mouse moves: back up, starting from the bottom, done after REVEAL.
+        let moved = fs.now;
+        fs.revealed = Some((moved, fs.recentred(true)));
+        fs.moved = moved;
+        assert_eq!(fs.recentred(true), 1.0);
+        assert!(fs.animating(true));
+        fs.now = moved + REVEAL / 2;
+        let rising = fs.recentred(true);
+        assert!(rising > 0.0 && rising < 1.0, "{rising}");
+        fs.now = moved + REVEAL;
+        assert_eq!(fs.recentred(true), 0.0);
+        assert_eq!(fs.recentred(false), 0.0);
     }
 }
