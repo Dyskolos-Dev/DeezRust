@@ -1337,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "deezrust"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1588,7 +1588,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "dz-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "directories",
  "serde",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "dz-deezer"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "blowfish",
  "bytes",
@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "dz-desktop"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "discord-rich-presence",
  "dz-core",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "dz-offline"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "dz-player"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -1667,7 +1667,7 @@ dependencies = [
 
 [[package]]
 name = "dz-updater"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "dz-core",
  "reqwest 0.12.28",
