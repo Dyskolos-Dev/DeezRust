@@ -141,6 +141,8 @@ pub(crate) fn track(v: &Value) -> Option<Track> {
             }
         }
     }
+    // In a playlist (`playlist.getSongs`, `deezer.pagePlaylist`): when the song was added.
+    t.added_at = v.u64_of("DATE_ADD").filter(|d| *d != 0);
     Some(t)
 }
 
@@ -184,6 +186,7 @@ fn track_only(v: &Value) -> Option<Track> {
         readable,
         has_lyrics: v.u64_of("LYRICS_ID").is_some_and(|id| id != 0)
             || v.bool_of("HAS_LYRICS").unwrap_or(false),
+        added_at: None,
     })
 }
 
@@ -519,6 +522,36 @@ mod tests {
         assert!(p.is_public);
         assert!(!p.is_collaborative);
         assert_eq!(p.tracks.len(), 2, "the episode entry is skipped");
+    }
+
+    #[test]
+    fn songs_of_a_playlist_say_when_they_were_added() {
+        let song = |extra: Value| {
+            let mut v = serde_json::json!({
+                "__TYPE__": "song",
+                "SNG_ID": "3135556",
+                "SNG_TITLE": "Harder, Better, Faster, Stronger",
+                "FALLBACK": { "SNG_ID": "3135557", "SNG_TITLE": "Harder (alt)" },
+            });
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            track(&v).unwrap()
+        };
+        let added = song(serde_json::json!({ "DATE_ADD": 1_765_000_000 }));
+        assert_eq!(added.added_at, Some(1_765_000_000));
+        let as_text = song(serde_json::json!({ "DATE_ADD": "1764000000" }));
+        assert_eq!(as_text.added_at, Some(1_764_000_000));
+        assert_eq!(song(serde_json::json!({})).added_at, None);
+        assert_eq!(song(serde_json::json!({ "DATE_ADD": 0 })).added_at, None);
+        // The fallback version keeps the date of the song it stands for.
+        let fallback = song(serde_json::json!({
+            "DATE_ADD": 1_700_000_000,
+            "RIGHTS": { "STREAM_SUB_AVAILABLE": false },
+            "FALLBACK": { "SNG_ID": "3135557", "SNG_TITLE": "Harder (alt)" },
+        }));
+        assert_eq!(fallback.id, 3_135_557);
+        assert_eq!(fallback.added_at, Some(1_700_000_000));
     }
 
     #[test]

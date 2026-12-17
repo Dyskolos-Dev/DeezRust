@@ -352,23 +352,61 @@ pub fn track_list<'a>(
     show_album: bool,
     show_cover: bool,
 ) -> Element<'a> {
+    rows_of(
+        cx,
+        tracks,
+        (tracks.len(), |n| n),
+        source,
+        show_album,
+        show_cover,
+    )
+}
+
+/// A track list shown in another order, or filtered: `order` holds the indices in `tracks` of
+/// the rows. A row plays the list as shown, from that row.
+pub fn shown_track_list<'a>(
+    cx: &Ctx<'a>,
+    tracks: &'a [Track],
+    order: &[usize],
+    source: TrackSource,
+    show_album: bool,
+    show_cover: bool,
+) -> Element<'a> {
+    let row = |n: usize| order[n];
+    rows_of(
+        cx,
+        tracks,
+        (order.len(), row),
+        source,
+        show_album,
+        show_cover,
+    )
+}
+
+/// The header and the rows of a list of `count` rows, the `n`th showing `tracks[track(n)]`.
+fn rows_of<'a>(
+    cx: &Ctx<'a>,
+    tracks: &'a [Track],
+    (count, track): (usize, impl Fn(usize) -> usize),
+    source: TrackSource,
+    show_album: bool,
+    show_cover: bool,
+) -> Element<'a> {
     let height = if cx.compact {
         layout::ROW_COMPACT
     } else {
         layout::ROW
     };
     let pitch = height + space::XXS;
-    let reach = rows_in_reach(tracks.len(), pitch, cx.scroll);
+    let reach = rows_in_reach(count, pitch, cx.scroll);
     let blank = |rows: usize| {
         (rows > 0).then(|| iced::widget::space().height(rows as f32 * pitch - space::XXS))
     };
-    let (before, after) = (blank(reach.start), blank(tracks.len() - reach.end));
-    let first = reach.start;
-    let rows = tracks[reach].iter().enumerate().map(|(i, t)| {
-        let i = first + i;
+    let (before, after) = (blank(reach.start), blank(count - reach.end));
+    let rows = reach.map(|i| {
         track_row(
             cx,
-            t,
+            &tracks[track(i)],
             source.clone(),
             i,
             RowOptions {

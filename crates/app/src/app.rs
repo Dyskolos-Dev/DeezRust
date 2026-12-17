@@ -2,10 +2,12 @@
 //! concerns the windows, the desktop, the network and updates in [`system`], the window layouts
 //! in [`crate::ui::shell`] and [`crate::ui::mini`].
 mod now_playing;
+mod sort;
 mod system;
 mod update;
 
 pub use now_playing::{FsMsg, FsView, FullScreen, Layer};
+pub use sort::{SortList, Sortable};
 pub use update::item_picture;
 
 use crate::backdrop::Backdrops;
@@ -351,6 +353,12 @@ pub enum Message {
     },
     /// Adds a whole list to the queue.
     EnqueueAll(TrackSource),
+    /// Orders a kind of list by this key; the same key again turns the order around.
+    Sort(SortList, dz_core::settings::SortKey),
+    /// Turns the order of a kind of list around.
+    FlipSort(SortList),
+    /// What the filter of a track list holds.
+    FilterTracks(TrackSource, String),
     SeekDrag(f32),
     SeekRelease,
     Volume(f32),
@@ -462,6 +470,10 @@ pub struct App {
     pub own_playlists: HashSet<Id>,
     pub search: SearchState,
     pub playback: Playback,
+    /// The orders of the lists shown, worked out once per change.
+    pub shown: sort::Shown,
+    /// The filter of a track list, with the list it filters.
+    pub track_filter: Option<(TrackSource, String)>,
     pub panel: Option<Panel>,
     /// The full-screen player, while it is open (or closing).
     pub full_screen: Option<FullScreen>,
@@ -533,6 +545,7 @@ const RETRY_SESSION: Duration = Duration::from_secs(5);
 pub const MAIN_SCROLL: &str = "main-scroll";
 pub const LYRICS_SCROLL: &str = "lyrics-scroll";
 pub const SEARCH_INPUT: &str = "search-input";
+pub const TRACK_FILTER: &str = "track-filter";
 
 impl App {
     /// A fresh state; `persist` = save settings to disk.
@@ -571,6 +584,8 @@ impl App {
             own_playlists: HashSet::new(),
             search: SearchState::default(),
             playback: Playback::new(volume),
+            shown: sort::Shown::default(),
+            track_filter: None,
             panel: None,
             full_screen: None,
             up_next_open: false,

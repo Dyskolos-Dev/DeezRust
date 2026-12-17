@@ -1,5 +1,6 @@
 //! The user's library: favourites, own playlists, listening history, listen logging.
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dz_core::{Album, Artist, AudioQuality, Id, Playlist, Podcast, Track};
@@ -89,6 +90,18 @@ fn song_pairs(ids: &[Id]) -> Value {
     Value::Array(ids.iter().map(|id| json!([id, 0])).collect())
 }
 
+/// `song.getFavoriteIds` results: each id with when it was loved.
+fn favorite_dates(results: &Value) -> Vec<(Id, Option<u64>)> {
+    gw::list(results)
+        .0
+        .iter()
+        .filter_map(|v| {
+            let date = v.u64_of("DATE_ADD").filter(|d| *d != 0);
+            Some((v.u64_of("SNG_ID")?, date))
+        })
+        .collect()
+}
+
 /// Items of a `deezer.pageProfile` tab: `results.TAB.<tab>.data`.
 fn profile_tab<'a>(results: &'a Value, tab: &str) -> &'a [Value] {
     results
@@ -110,23 +123,38 @@ impl Session {
 
     /// Ids of the favourite tracks, most recently added first.
     pub async fn favorite_track_ids(&self) -> Result<Vec<Id>> {
+        Ok(self
+            .favorite_track_dates()
+            .await?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
+    }
+
+    /// Ids of the favourite tracks with when they were loved, most recently added first.
+    async fn favorite_track_dates(&self) -> Result<Vec<(Id, Option<u64>)>> {
         let results = self
             .gw(
                 "song.getFavoriteIds",
                 json!({ "nb": 10_000, "start": 0, "checksum": null }),
             )
             .await?;
-        Ok(gw::list(&results)
-            .0
-            .iter()
-            .filter_map(|v| v.u64_of("SNG_ID"))
-            .collect())
+        Ok(favorite_dates(&results))
     }
 
-    /// The favourite ("loved") tracks, most recently added first.
+    /// The favourite ("loved") tracks, most recently added first, each with when it was loved.
     pub async fn favorite_tracks(&self) -> Result<Vec<Track>> {
-        let ids = self.favorite_track_ids().await?;
-        self.tracks(&ids).await
+        let dates = self.favorite_track_dates().await?;
+        let ids: Vec<Id> = dates.iter().map(|(id, _)| *id).collect();
+        let mut tracks = self.tracks(&ids).await?;
+        let dates: HashMap<Id, u64> = dates
+            .into_iter()
+            .filter_map(|(id, date)| Some((id, date?)))
+            .collect();
+        for t in &mut tracks {
+            t.added_at = t.added_at.or_else(|| dates.get(&t.id).copied());
+        }
+        Ok(tracks)
     }
 
     pub async fn favorite_albums(&self) -> Result<Vec<Album>> {
@@ -387,5 +415,17 @@ mod tests {
             .filter_map(|v| v.u64_of("SNG_ID"))
             .collect();
         assert_eq!(ids, [3_135_556, 3_135_553]);
+    }
+
+    #[test]
+    fn favourites_say_when_they_were_loved() {
+        let v = fixture("gw_favorite_ids.json");
+        assert_eq!(
+            favorite_dates(&v["results"]),
+            [
+                (3_135_556, Some(1_765_000_000)),
+                (3_135_553, Some(1_764_000_000))
+            ]
+        );
     }
 }

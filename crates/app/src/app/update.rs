@@ -196,7 +196,9 @@ impl App {
                     }
                     Collection::Playlist(id) => {
                         let f = self.backend.playlist(id);
-                        Box::pin(async move { f.await.map(|p| p.tracks) })
+                        // In the order its page shows.
+                        let by = self.sort_order(SortList::Tracks);
+                        Box::pin(async move { f.await.map(|p| sort::sorted(p.tracks, by)) })
                     }
                     Collection::Artist(id) => {
                         let f = self.backend.artist(id);
@@ -243,6 +245,9 @@ impl App {
                 }
                 None => Task::none(),
             },
+            Message::Sort(list, key) => self.choose_sort(list, key),
+            Message::FlipSort(list) => self.flip_sort(list),
+            Message::FilterTracks(source, text) => self.filter_tracks(source, text),
             Message::SeekDrag(fraction) => {
                 self.playback.seeking =
                     Some((fraction.clamp(0.0, 1.0) * self.playback.duration_ms as f32) as u64);
@@ -568,6 +573,9 @@ impl App {
 
     /// The tracks a [`TrackSource`] stands for, as currently shown.
     pub fn source_tracks(&self, source: &TrackSource) -> Option<Cow<'_, [Track]>> {
+        if let Some(shown) = self.shown_source(source) {
+            return Some(shown);
+        }
         let library = &self.library;
         let tracks = match source {
             TrackSource::Album(id) => &self.albums.get(id)?.get()?.tracks,
@@ -889,6 +897,10 @@ impl App {
             Key::Named(Named::Space) if modifiers.is_empty() => {
                 self.player(PlayerCommand::TogglePause)
             }
+            Key::Character("f") if modifiers.command() && self.filters_tracks() => Task::batch([
+                operation::focus(TRACK_FILTER),
+                operation::select_all(TRACK_FILTER),
+            ]),
             Key::Character("f") if modifiers.command() => {
                 let navigate = self.update(Message::Navigate(Route::Search));
                 Task::batch([
