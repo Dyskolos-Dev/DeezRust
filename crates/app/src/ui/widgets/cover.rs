@@ -10,6 +10,7 @@ use crate::ui::widgets::buttons::fab;
 use crate::ui::widgets::ellipsize;
 use crate::ui::widgets::icons::{icon, Icon};
 use dz_core::{Item, Picture, Track};
+use dz_deezer::MixKind;
 use iced::widget::{button, column, container, hover, image, sensor, text};
 use iced::{Alignment, ContentFit, Length};
 
@@ -140,6 +141,26 @@ pub fn labels(cx: &Ctx<'_>, item: &Item) -> (String, String) {
     }
 }
 
+/// True for the user's Flow and its moods / genres, which wear [`brand::flow_cover`] whatever
+/// picture Deezer gives them.
+pub fn is_flow(item: &Item) -> bool {
+    matches!(item, Item::Mix(m) if is_flow_id(&m.id))
+}
+
+/// True for the id of Flow or of one of its moods / genres.
+pub fn is_flow_id(mix: &str) -> bool {
+    matches!(MixKind::parse(mix), Some(MixKind::Flow { .. }))
+}
+
+/// An item's artwork: its picture, or Flow's own cover.
+pub fn item_art<'a>(cx: &Ctx<'a>, item: &Item, side: f32, r: f32) -> Element<'a> {
+    if is_flow(item) {
+        brand::flow_cover(side, r, cx.flow_drift)
+    } else {
+        art(cx, crate::app::item_picture(item), side, r)
+    }
+}
+
 /// A cover card: artwork, title, subtitle; a play button appears on hover.
 pub fn card<'a>(
     cx: &Ctx<'a>,
@@ -148,9 +169,33 @@ pub fn card<'a>(
     subtitle: String,
     target: CardTarget,
 ) -> Element<'a> {
+    let r = card_radius(&target);
+    framed(
+        cx,
+        art(cx, picture, layout::CARD, r),
+        title,
+        subtitle,
+        target,
+    )
+}
+
+fn card_radius(target: &CardTarget) -> f32 {
+    if target.round {
+        layout::CARD / 2.0
+    } else {
+        radius::M
+    }
+}
+
+/// [`card`] around any artwork, [`layout::CARD`] square.
+fn framed<'a>(
+    cx: &Ctx<'a>,
+    artwork: Element<'a>,
+    title: String,
+    subtitle: String,
+    target: CardTarget,
+) -> Element<'a> {
     let side = layout::CARD;
-    let r = if target.round { side / 2.0 } else { radius::M };
-    let artwork = art(cx, picture, side, r);
     let artwork: Element<'a> = match target.play {
         Some(play) => hover(
             artwork,
@@ -197,11 +242,7 @@ pub fn card<'a>(
 /// A card for any catalogue item.
 pub fn item_card<'a>(cx: &Ctx<'a>, item: &Item) -> Element<'a> {
     let (title, subtitle) = labels(cx, item);
-    card(
-        cx,
-        crate::app::item_picture(item),
-        title,
-        subtitle,
-        target(item),
-    )
+    let target = target(item);
+    let artwork = item_art(cx, item, layout::CARD, card_radius(&target));
+    framed(cx, artwork, title, subtitle, target)
 }

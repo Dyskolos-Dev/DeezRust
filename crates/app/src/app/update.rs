@@ -563,6 +563,11 @@ impl App {
     }
 
     pub(super) fn player(&mut self, command: PlayerCommand) -> Task<Message> {
+        if let PlayerCommand::Play { mix, .. } = &command {
+            self.flow_queue = mix
+                .as_deref()
+                .is_some_and(crate::ui::widgets::cover::is_flow_id);
+        }
         Task::perform(self.backend.player(command), Message::Done)
     }
 
@@ -917,6 +922,9 @@ impl App {
             .min(Duration::from_millis(200));
         self.last_tick = Some(now);
         self.phase = (self.phase + elapsed.as_secs_f32()) % 3600.0;
+        if self.flow_queue && self.playback.playing && self.settings.appearance.animations {
+            self.flow_drift = crate::ui::brand::flow_drift(self.flow_drift, elapsed.as_secs_f32());
+        }
         self.full_screen_tick(now);
         self.toasts
             .retain(|t| now.saturating_duration_since(t.born) < TOAST_LIFETIME);

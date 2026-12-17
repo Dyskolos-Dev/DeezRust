@@ -638,6 +638,41 @@ async fn flow_does_not_start_by_itself_out_of_sight() {
     assert!(!app.playback.playing);
 }
 
+/// Flow's cover drifts while Flow plays, and only then; it stays where it was when Flow pauses.
+#[tokio::test]
+async fn flows_cover_drifts_only_while_flow_plays() {
+    let mut settings = Settings::default();
+    settings.appearance.start_page = StartPage::Flow;
+    let mut app = logged_in(settings).await;
+    assert!(app.flow_queue && app.playback.playing);
+    let start = Instant::now();
+    // Two ticks 100 ms apart (the first only starts the clock).
+    let ticks = |app: &mut App, from: Duration| {
+        for at in [from, from + Duration::from_millis(100)] {
+            let _ = app.update(Message::Tick(start + at));
+        }
+    };
+    ticks(&mut app, Duration::ZERO);
+    let drifted = app.flow_drift;
+    assert!((drifted - 0.1).abs() < 1e-3, "{drifted}");
+
+    // Paused, it holds still.
+    app.playback.playing = false;
+    ticks(&mut app, Duration::from_secs(1));
+    assert_eq!(app.flow_drift, drifted);
+
+    // Something else plays: still too.
+    send(
+        &mut app,
+        Message::PlayCollection(Collection::Album(2_000), false),
+    )
+    .await;
+    sync(&mut app).await;
+    assert!(!app.flow_queue && app.playback.playing);
+    ticks(&mut app, Duration::from_secs(2));
+    assert_eq!(app.flow_drift, drifted);
+}
+
 /// The page is remembered as the user goes, and saved only when it is the start page.
 #[tokio::test]
 async fn the_last_page_is_remembered() {
