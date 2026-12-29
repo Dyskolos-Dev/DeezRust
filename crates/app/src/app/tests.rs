@@ -140,11 +140,7 @@ impl Screens {
     fn draw_window(&mut self, app: &App, name: &str, window: window::Id, size: Size) {
         let theme = app.theme(window);
         if let Some(dir) = self.png_dir(name) {
-            let settings = iced::Settings {
-                fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
-                default_font: theme::FONT,
-                ..iced::Settings::default()
-            };
+            let settings = theme::settings();
             let mut ui = Simulator::with_size(settings, size, app.view(window));
             let snapshot = ui.snapshot(&theme).expect("the view draws");
             snapshot
@@ -323,11 +319,7 @@ fn simulate(app: &App) -> Simulator<'_, Message> {
 
 /// [`simulate`], the window `size` large, the icons drawn.
 fn simulate_at(app: &App, size: Size) -> Simulator<'_, Message> {
-    let settings = iced::Settings {
-        fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
-        default_font: theme::FONT,
-        ..iced::Settings::default()
-    };
+    let settings = theme::settings();
     Simulator::with_size(settings, size, app.view(app.main_window.unwrap()))
 }
 
@@ -700,6 +692,7 @@ async fn the_last_page_is_remembered() {
 }
 
 /// Where Windows has no material for the title bar, the choice is greyed out and shows "Aucun".
+/// On other systems there is no such setting.
 #[tokio::test]
 async fn the_title_bar_material_is_greyed_out_where_windows_has_none() {
     let settings = Settings {
@@ -713,6 +706,13 @@ async fn the_title_bar_material_is_greyed_out_where_windows_has_none() {
         send(&mut app, Message::Navigate(Route::Settings)).await;
         app.materials = materials;
         let mut ui = simulate_at(&app, size);
+        ui.find("Icône de l'application")
+            .expect("the section shows");
+        if !cfg!(windows) {
+            assert!(ui.find("Mica").is_err());
+            assert!(ui.find("Barre de titre").is_err());
+            continue;
+        }
         ui.click("Mica").expect("the Mica choice is shown");
         let picked = ui.into_messages().any(|m| {
             matches!(
@@ -1307,6 +1307,26 @@ async fn closing_hides_in_the_tray_only_when_it_can_come_back() {
     assert!(!app.main_hidden);
 }
 
+/// Linux desktops without a notification area do not offer to close there.
+#[tokio::test]
+async fn closing_to_the_tray_is_offered_where_there_is_one() {
+    let settings = Settings {
+        language: Language::French,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    send(&mut app, Message::Navigate(Route::Settings)).await;
+    app.settings_section = SettingsSection::System;
+    for tray in [true, false] {
+        app.tray = tray;
+        let mut ui = simulate_at(&app, Size::new(1320.0, 1600.0));
+        ui.find("Démarrer en fenêtre réduite")
+            .expect("the section shows");
+        let offered = ui.find("Fermer dans la zone de notification").is_ok();
+        assert_eq!(offered, tray || cfg!(windows));
+    }
+}
+
 #[tokio::test]
 async fn media_keys_and_the_tray_drive_the_player() {
     let mut app = logged_in(Settings::default()).await;
@@ -1658,11 +1678,7 @@ async fn the_account_menu_opens_readable_in_both_themes() {
         };
         settings.appearance.theme = theme;
         let app = logged_in(settings).await;
-        let fonts = iced::Settings {
-            fonts: vec![lucide_icons::LUCIDE_FONT_BYTES.into()],
-            default_font: theme::FONT,
-            ..iced::Settings::default()
-        };
+        let fonts = theme::settings();
         let size = main_window_settings().size;
         let mut ui = Simulator::with_size(fonts, size, app.view(app.main_window.unwrap()));
         // The picture at the right of the top bar.

@@ -70,8 +70,7 @@ pub fn run(
     .theme(App::theme)
     .subscription(App::subscription)
     .scale_factor(App::scale_factor)
-    .font(lucide_icons::LUCIDE_FONT_BYTES)
-    .default_font(theme::FONT)
+    .settings(theme::settings())
     .run()
 }
 
@@ -853,6 +852,16 @@ impl App {
     }
 }
 
+/// On Linux, the name the desktop matches the windows with `deezrust.desktop` by: the application
+/// id on Wayland, `WM_CLASS` on X11.
+fn platform_settings() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific {
+        #[cfg(target_os = "linux")]
+        application_id: "deezrust".to_owned(),
+        ..Default::default()
+    }
+}
+
 pub fn main_window_settings() -> window::Settings {
     window::Settings {
         size: Size::new(1320.0, 840.0),
@@ -860,6 +869,7 @@ pub fn main_window_settings() -> window::Settings {
         // [`Message::CloseRequested`] decides.
         exit_on_close_request: false,
         icon: brand::window_icon(AppIcon::Signature),
+        platform_specific: platform_settings(),
         ..window::Settings::default()
     }
 }
@@ -870,6 +880,7 @@ pub fn mini_window_settings() -> window::Settings {
         resizable: false,
         decorations: false,
         level: window::Level::AlwaysOnTop,
+        platform_specific: platform_settings(),
         icon: brand::window_icon(AppIcon::Signature),
         position: window::Position::SpecificWith(|window, monitor| {
             iced::Point::new(

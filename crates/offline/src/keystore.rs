@@ -2,7 +2,9 @@
 //!
 //! Generated once, then kept in a small file outside the library folder (so moving the library
 //! does not lose it). On Windows the key is wrapped with DPAPI: only the same Windows user on the
-//! same machine can unwrap it. Elsewhere the file holds the raw key with owner-only permissions.
+//! same machine can unwrap it. Elsewhere it is sealed by the keyring of the session (see
+//! [`Vault`]); without a keyring the file holds the raw key with owner-only permissions, until
+//! there is one.
 use std::fs;
 use std::path::Path;
 
@@ -10,6 +12,8 @@ use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::OsRng;
 
 use crate::error::{Error, Result};
+#[cfg(not(windows))]
+use crate::Vault;
 
 pub(crate) const KEY_LEN: usize = 32;
 
@@ -20,6 +24,7 @@ pub(crate) struct LoadedKey {
     pub created: bool,
 }
 
+#[cfg(windows)]
 pub(crate) fn load_or_create(path: &Path) -> Result<LoadedKey> {
     match fs::read(path) {
         Ok(bytes) => match platform::unprotect(&bytes) {
@@ -37,16 +42,86 @@ pub(crate) fn load_or_create(path: &Path) -> Result<LoadedKey> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
+    let key = new_key();
+    write(path, &platform::protect(&key)?)?;
+    Ok(LoadedKey { key, created: true })
+}
+
+/// `in_use`: something is sealed with the key, which must not be replaced just because the
+/// keyring does not give it.
+#[cfg(not(windows))]
+pub(crate) fn load_or_create(path: &Path, vault: &Vault, in_use: bool) -> Result<LoadedKey> {
+    match fs::read(path) {
+        Ok(bytes) => match unprotect(vault, &bytes) {
+            Ok(key) => {
+                if !Vault::is_sealed(&bytes) {
+                    move_to_keyring(path, vault, &key);
+                }
+                return Ok(LoadedKey {
+                    key,
+                    created: false,
+                });
+            }
+            // The library may also be in use without being here (a disk that is not mounted).
+            Err(Error::Keyring(e)) if in_use || e.is_temporary() => return Err(Error::Keyring(e)),
+            Err(e) => tracing::warn!(
+                "offline key at {} is unusable ({e}); generating a new one",
+                path.display()
+            ),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    let key = new_key();
+    let blob = vault.seal(PURPOSE, &key, false).unwrap_or_else(|e| {
+        tracing::warn!("the offline key stays in a file only this account can read: {e}");
+        platform::protect(&key)
+    });
+    write(path, &blob)?;
+    Ok(LoadedKey { key, created: true })
+}
+
+/// What the key is sealed for in the [`Vault`].
+#[cfg(not(windows))]
+const PURPOSE: &str = "offline library key";
+
+#[cfg(not(windows))]
+fn unprotect(vault: &Vault, file: &[u8]) -> Result<[u8; KEY_LEN]> {
+    if Vault::is_sealed(file) {
+        to_key(&vault.open(PURPOSE, file, true).map_err(Error::Keyring)?)
+    } else {
+        platform::unprotect(file)
+    }
+}
+
+/// A key from when there was no keyring. It is not worth a prompt: there will be other starts.
+#[cfg(not(windows))]
+fn move_to_keyring(path: &Path, vault: &Vault, key: &[u8; KEY_LEN]) {
+    match vault.seal(PURPOSE, key, false) {
+        Ok(blob) => match write(path, &blob) {
+            Ok(()) => tracing::info!("the offline key is now protected by the keyring"),
+            Err(e) => tracing::warn!("the offline key stays in its plain file: {e}"),
+        },
+        Err(e) => {
+            tracing::warn!("the offline key stays in a file only this account can read: {e}")
+        }
+    }
+}
+
+fn new_key() -> [u8; KEY_LEN] {
     let mut key = [0u8; KEY_LEN];
     OsRng.fill_bytes(&mut key);
-    let blob = platform::protect(&key)?;
+    key
+}
+
+fn write(path: &Path, blob: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("tmp");
-    platform::write_private(&tmp, &blob)?;
+    platform::write_private(&tmp, blob)?;
     fs::rename(&tmp, path)?;
-    Ok(LoadedKey { key, created: true })
+    Ok(())
 }
 
 fn to_key(bytes: &[u8]) -> Result<[u8; KEY_LEN]> {
@@ -166,10 +241,10 @@ mod platform {
 
     const MAGIC: &[u8; 4] = b"DZK0";
 
-    pub fn protect(key: &[u8; KEY_LEN]) -> Result<Vec<u8>, Error> {
+    pub fn protect(key: &[u8; KEY_LEN]) -> Vec<u8> {
         let mut file = MAGIC.to_vec();
         file.extend_from_slice(key);
-        Ok(file)
+        file
     }
 
     pub fn unprotect(file: &[u8]) -> Result<[u8; KEY_LEN], Error> {
@@ -194,6 +269,11 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    fn load_or_create(path: &Path) -> Result<LoadedKey> {
+        super::load_or_create(path, &Vault::none(), false)
+    }
 
     #[test]
     fn key_is_created_once_and_reloaded() {
@@ -221,5 +301,83 @@ mod tests {
         let k = load_or_create(&path).unwrap();
         assert!(k.created);
         assert!(!load_or_create(&path).unwrap().created);
+    }
+
+    #[cfg(not(windows))]
+    mod keyring {
+        use super::super::*;
+        use crate::vault::tests::Memory;
+        use crate::Refusal;
+        use std::path::PathBuf;
+
+        fn place() -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("offline.key");
+            (dir, path)
+        }
+
+        /// Each time as a new start of the app.
+        fn load(path: &Path, keyring: &Memory, in_use: bool) -> Result<LoadedKey> {
+            load_or_create(path, &Vault::with(keyring.clone()), in_use)
+        }
+
+        #[test]
+        fn the_file_does_not_give_the_key_away() {
+            let ((_dir, path), keyring) = (place(), Memory::default());
+            let first = load(&path, &keyring, false).unwrap();
+            let raw = fs::read(&path).unwrap();
+            assert!(!raw.windows(KEY_LEN).any(|w| w == first.key));
+            let again = load(&path, &keyring, true).unwrap();
+            assert!(!again.created && again.key == first.key);
+        }
+
+        #[test]
+        fn a_key_from_a_plain_file_moves_to_the_keyring_when_it_opens() {
+            for refusal in [Refusal::Absent, Refusal::Locked] {
+                let ((_dir, path), keyring) = (place(), Memory::default());
+                let sealed = || Vault::is_sealed(&fs::read(&path).unwrap());
+                keyring.refuse(Some(refusal));
+                let plain = load(&path, &keyring, false).unwrap();
+                assert!(plain.created && !sealed());
+                let same = load(&path, &keyring, true).unwrap();
+                assert!(!same.created && same.key == plain.key && !sealed());
+                assert_eq!(keyring.prompts(), 0);
+                keyring.refuse(None);
+                let moved = load(&path, &keyring, true).unwrap();
+                assert!(!moved.created && moved.key == plain.key && sealed());
+                assert_eq!(load(&path, &keyring, true).unwrap().key, plain.key);
+            }
+        }
+
+        #[test]
+        fn a_keyring_out_of_reach_never_costs_the_key() {
+            let ((_dir, path), keyring) = (place(), Memory::default());
+            let first = load(&path, &keyring, false).unwrap();
+            let file = fs::read(&path).unwrap();
+            let failed = Refusal::Failed("crashed".into());
+            for refusal in [Refusal::Absent, Refusal::Locked, failed] {
+                keyring.refuse(Some(refusal.clone()));
+                for in_use in [true, false] {
+                    match load(&path, &keyring, in_use) {
+                        Err(Error::Keyring(e)) => assert_eq!(e, refusal),
+                        _ => panic!("the key must be waited for"),
+                    }
+                }
+                assert_eq!(fs::read(&path).unwrap(), file);
+            }
+            keyring.refuse(None);
+            assert_eq!(load(&path, &keyring, true).unwrap().key, first.key);
+        }
+
+        #[test]
+        fn a_key_that_is_gone_is_only_replaced_when_nothing_needs_it() {
+            let ((_dir, path), keyring) = (place(), Memory::default());
+            load(&path, &keyring, false).unwrap();
+            keyring.forget();
+            let kept = load(&path, &keyring, true);
+            assert!(matches!(kept, Err(Error::Keyring(Refusal::KeyGone))));
+            assert!(load(&path, &keyring, false).unwrap().created);
+            assert!(!load(&path, &keyring, true).unwrap().created);
+        }
     }
 }

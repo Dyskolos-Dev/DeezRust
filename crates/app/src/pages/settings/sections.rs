@@ -159,26 +159,24 @@ pub fn audio<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             &[("n", &format!("{:.1}", a.crossfade_secs))],
         )
     };
-    stack(vec![
-        group(
+    let mut output = vec![setting_row(
+        cx,
+        cx.t("settings.audio.device"),
+        Some(cx.t("settings.audio.device_desc")),
+        device,
+    )];
+    // WASAPI's.
+    if cfg!(windows) {
+        output.push(toggle_row(
             cx,
-            cx.t("settings.audio.output"),
-            vec![
-                setting_row(
-                    cx,
-                    cx.t("settings.audio.device"),
-                    Some(cx.t("settings.audio.device_desc")),
-                    device,
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.audio.exclusive"),
-                    Some(cx.t("settings.audio.exclusive_desc")),
-                    a.exclusive_mode,
-                    Some(|v| s(SettingsMsg::ExclusiveMode(v))),
-                ),
-            ],
-        ),
+            cx.t("settings.audio.exclusive"),
+            Some(cx.t("settings.audio.exclusive_desc")),
+            a.exclusive_mode,
+            Some(|v| s(SettingsMsg::ExclusiveMode(v))),
+        ));
+    }
+    stack(vec![
+        group(cx, cx.t("settings.audio.output"), output),
         group(
             cx,
             cx.t("settings.audio.quality"),
@@ -557,41 +555,44 @@ fn shortcut<'a>(cx: &Ctx<'a>, keys: &'a str, action: &'a str) -> Element<'a> {
 
 pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let y = &app.settings.system;
-    stack(vec![
-        group(
+    let mut window = vec![
+        toggle_row(
             cx,
-            cx.t("settings.system.window"),
-            vec![
-                toggle_row(
-                    cx,
-                    cx.t("settings.system.close_to_tray"),
-                    Some(cx.t("settings.system.close_to_tray_desc")),
-                    y.close_to_tray,
-                    Some(|v| s(SettingsMsg::CloseToTray(v))),
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.system.start_with_windows"),
-                    Some(cx.t("settings.system.start_with_windows_desc")),
-                    y.start_with_windows,
-                    Some(|v| s(SettingsMsg::StartWithWindows(v))),
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.system.start_minimized"),
-                    None,
-                    y.start_minimized,
-                    Some(|v| s(SettingsMsg::StartMinimized(v))),
-                ),
-                toggle_row(
-                    cx,
-                    cx.t("settings.system.notifications"),
-                    Some(cx.t("settings.system.notifications_desc")),
-                    y.notifications_on_track_change,
-                    Some(|v| s(SettingsMsg::Notifications(v))),
-                ),
-            ],
+            cx.t("settings.system.start_with_windows"),
+            Some(cx.t("settings.system.start_with_windows_desc")),
+            y.start_with_windows,
+            Some(|v| s(SettingsMsg::StartWithWindows(v))),
         ),
+        toggle_row(
+            cx,
+            cx.t("settings.system.start_minimized"),
+            None,
+            y.start_minimized,
+            Some(|v| s(SettingsMsg::StartMinimized(v))),
+        ),
+        toggle_row(
+            cx,
+            cx.t("settings.system.notifications"),
+            Some(cx.t("settings.system.notifications_desc")),
+            y.notifications_on_track_change,
+            Some(|v| s(SettingsMsg::Notifications(v))),
+        ),
+    ];
+    // Some Linux desktops have no notification area.
+    if cfg!(windows) || app.tray {
+        window.insert(
+            0,
+            toggle_row(
+                cx,
+                cx.t("settings.system.close_to_tray"),
+                Some(cx.t("settings.system.close_to_tray_desc")),
+                y.close_to_tray,
+                Some(|v| s(SettingsMsg::CloseToTray(v))),
+            ),
+        );
+    }
+    stack(vec![
+        group(cx, cx.t("settings.system.window"), window),
         group(
             cx,
             cx.t("settings.system.keys"),

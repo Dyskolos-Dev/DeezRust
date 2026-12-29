@@ -30,6 +30,11 @@ pub enum Error {
     Unavailable(Id),
     #[error("encryption key problem: {0}")]
     Key(String),
+    /// The key is in the user's keyring, which did not give it: the library is intact and opens
+    /// once the keyring does.
+    #[cfg(not(windows))]
+    #[error("the key of the offline library is out of reach: {0}")]
+    Keyring(crate::Refusal),
     #[error("download failed: {0}")]
     Fetch(#[from] FetchError),
     #[error("cannot use this folder for the offline library: {0}")]

@@ -32,7 +32,11 @@ mod src {
     pub mod route;
     pub mod stats;
     pub mod ui;
+    #[cfg(not(windows))]
+    pub mod wayland;
 }
+#[cfg(not(windows))]
+use src::wayland;
 use src::{
     app, backdrop, backend, desktop, i18n, images, instance, login_window, metered, pages, route,
     stats, ui,
@@ -806,6 +810,12 @@ async fn main() -> anyhow::Result<()> {
         .write()
         .expect("the font system")
         .load_font(lucide_icons::LUCIDE_FONT_BYTES.into());
+    for font in ui::theme::FONTS {
+        iced::advanced::graphics::text::font_system()
+            .write()
+            .expect("the font system")
+            .load_font((*font).into());
+    }
     let mut studio = Studio {
         renderer,
         out: out.clone(),

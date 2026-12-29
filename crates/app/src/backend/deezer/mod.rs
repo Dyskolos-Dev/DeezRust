@@ -36,7 +36,7 @@ use dz_player::{OutputKind, Player};
 use iced::futures::stream::{self, BoxStream, StreamExt};
 use offline::Offline;
 use pictures::Pictures;
-use session_store::{SavedSession, SessionStore};
+use session_store::{OutOfReach, SavedSession, SessionStore};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
@@ -71,6 +71,9 @@ struct Folders {
     updates: PathBuf,
     /// The version of DeezRust the user skipped.
     config: PathBuf,
+    /// Protects the session and the key of the offline library.
+    #[cfg(not(windows))]
+    vault: dz_offline::Vault,
 }
 
 /// The mix that fills the queue; `generation` tells two plays of the same mix apart.
@@ -212,28 +215,55 @@ impl Shared {
     /// Makes a session that the user just opened the current one, and saves it.
     fn install(self: &Arc<Self>, session: Session) -> User {
         let user = session.user();
-        if let Err(e) = self.remember(&session) {
-            let detail = e.to_string();
-            let i18n = self.i18n();
-            let text = i18n.tf("error.session_not_saved", &[("error", &detail)]);
-            self.emit(BackendEvent::Error(text));
-        }
+        self.remember(&session, true);
         lock(&self.waiting).take();
         self.set_session(Some(session));
         self.downloads_back_online();
         user
     }
 
-    /// Saves the session and its account, unless they are already.
-    fn remember(&self, session: &Session) -> std::io::Result<()> {
+    /// Saves the session and its account, unless they are already; in the background when there
+    /// is a keyring to wait for. `new`: the user just opened it.
+    fn remember(self: &Arc<Self>, session: &Session, new: bool) {
         let saved = SavedSession {
             state: session.state(),
             user: Some(session.user()),
         };
-        if self.store.load().as_ref() == Some(&saved) {
-            return Ok(());
+        let shared = self.clone();
+        let turn = self.store.turn();
+        let save = move || {
+            if shared.store.load().as_ref() == Some(&saved) {
+                return;
+            }
+            match shared.store.save_in(turn, &saved, new) {
+                Err(e) if new => {
+                    let detail = e.to_string();
+                    let i18n = shared.i18n();
+                    let text = i18n.tf("error.session_not_saved", &[("error", &detail)]);
+                    shared.emit(BackendEvent::Error(text));
+                }
+                Err(e) => tracing::warn!("the session was not saved again: {e}"),
+                Ok(()) => {}
+            }
+        };
+        if self.store.can_wait() {
+            tokio::task::spawn_blocking(save);
+        } else {
+            save();
         }
-        self.store.save(&saved)
+    }
+
+    /// The saved session, once the keyring gives it.
+    async fn saved_session(self: &Arc<Self>) -> BackendResult<Option<SavedSession>> {
+        let shared = self.clone();
+        let open = move || shared.store.open(true);
+        let opened = if self.store.can_wait() {
+            let opened = tokio::task::spawn_blocking(open).await;
+            opened.map_err(|e| BackendError::new(e.to_string()))?
+        } else {
+            open()
+        };
+        opened.map_err(|OutOfReach| BackendError::new(self.i18n().t("error.session_locked")))
     }
 
     /// Opens the session of a saved ARL.
@@ -244,9 +274,7 @@ impl Shared {
             Ok(session) if was_waiting && lock(&self.waiting).is_none() => Ok(session.user()),
             Ok(session) => {
                 if saved.saved {
-                    if let Err(e) = self.remember(&session) {
-                        tracing::warn!("the session was not saved again: {e}");
-                    }
+                    self.remember(&session, false);
                 }
                 let user = session.user();
                 lock(&self.waiting).take();
@@ -461,6 +489,8 @@ impl DeezerBackend {
             offline_key: dz_offline::LibraryConfig::from_settings(&settings.downloads).key_path,
             updates: cache.join("updates"),
             config: dz_core::paths::config_dir(),
+            #[cfg(not(windows))]
+            vault: dz_offline::Vault::system(),
         };
         let backend = Self::build(settings, folders, OutputKind::Device)?;
         if let Some(runtime) = &backend.runtime {
@@ -481,6 +511,8 @@ impl DeezerBackend {
             offline_key: scratch.join("offline-key"),
             updates: scratch.join("updates"),
             config: scratch.join("config"),
+            #[cfg(not(windows))]
+            vault: dz_offline::Vault::system(),
         };
         let output = OutputKind::Null(dz_player::NullOutput::default());
         Self::build(settings, folders, output)
@@ -493,14 +525,21 @@ impl DeezerBackend {
             .enable_all()
             .build()?;
         let audio = settings.audio.clone();
+        let store = SessionStore::new(folders.session);
+        let offline = Offline::new(folders.offline_key);
+        #[cfg(not(windows))]
+        let (store, offline) = (
+            store.with_vault(folders.vault.clone()),
+            offline.with_vault(folders.vault),
+        );
         let shared = Arc::new(Shared {
             session: RwLock::new(None),
             waiting: Mutex::new(None),
             relogin: tokio::sync::Mutex::new(()),
             settings: RwLock::new(settings),
-            store: SessionStore::new(folders.session),
+            store,
             pictures: Pictures::new(folders.pictures),
-            offline: Offline::new(folders.offline_key),
+            offline,
             events: broadcast::channel(512).0,
             online: AtomicBool::new(true),
             mix: Mutex::new((0, None)),
@@ -676,7 +715,7 @@ impl Backend for DeezerBackend {
             let from_env = std::env::var("DEEZER_ARL").ok().filter(|a| !a.is_empty());
             let (saved, user) = match from_env {
                 Some(arl) => (SavedArl { arl, saved: false }, None),
-                None => match shared.store.load() {
+                None => match shared.saved_session().await? {
                     Some(s) => {
                         let arl = s.state.arl;
                         (SavedArl { arl, saved: true }, s.user)

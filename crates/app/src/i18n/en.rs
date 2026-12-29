@@ -157,6 +157,14 @@ pub const STRINGS: &[(&str, &str)] = &[
         "error.offline_full",
         "The offline library has reached its limit of {limit} GB.",
     ),
+    (
+        "error.offline_key_gone",
+        "Your keyring no longer has the key of the offline library. Bring that keyring back, or clear the offline library in the settings to start over.",
+    ),
+    (
+        "error.offline_locked",
+        "The offline library is protected by your keyring, which is locked or not available. Unlock it, then try again.",
+    ),
     ("error.playback", "Cannot play “{title}”: {error}"),
     (
         "error.server",
@@ -165,6 +173,10 @@ pub const STRINGS: &[(&str, &str)] = &[
     (
         "error.session_expired",
         "Your Deezer session has expired. Log in again.",
+    ),
+    (
+        "error.session_locked",
+        "Your session is protected by your keyring, which is locked or not available. Unlock it and restart DeezRust, or log in again.",
     ),
     (
         "error.session_not_saved",
@@ -240,11 +252,15 @@ pub const STRINGS: &[(&str, &str)] = &[
         "login.window_failed",
         "The login window could not open: {error}. You can paste an ARL instead.",
     ),
+    (
+        "login.window_missing",
+        "The login window (deezrust-login) is not installed. You can paste an ARL instead.",
+    ),
     ("login.window_open", "Log in in the Deezer window…"),
     ("login.window_title", "Log in to Deezer"),
     (
-        "login.window_unsupported",
-        "The login window only exists on Windows. Paste an ARL instead.",
+        "login.window_webkit",
+        "The login window needs WebKitGTK 4.1, which this system does not have. Install it, or paste an ARL instead.",
     ),
     ("login.with_deezer", "Log in with Deezer"),
     ("lyrics.none", "The lyrics of this track are not available."),
@@ -691,4 +707,28 @@ pub const STRINGS: &[(&str, &str)] = &[
         "GitHub cannot be reached. Check your Internet connection.",
     ),
     ("updates.up_to_date", "DeezRust is up to date."),
+];
+
+/// What reads differently on Linux: replaces the strings above there.
+pub const LINUX: &[(&str, &str)] = &[
+    (
+        "error.autostart",
+        "Starting when you log in to your computer could not be changed: {error}",
+    ),
+    (
+        "settings.app_icon.note",
+        "The applications menu and shortcuts keep the Signature icon.",
+    ),
+    (
+        "settings.app_icon_desc",
+        "Window and notification area, on desktops that show them.",
+    ),
+    (
+        "settings.system.notifications_desc",
+        "Shows a notification for each new track.",
+    ),
+    (
+        "settings.system.start_with_windows",
+        "Start when you log in to your computer",
+    ),
 ];

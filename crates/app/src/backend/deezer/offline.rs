@@ -18,6 +18,8 @@ use dz_offline::{
     FetchError, FetchedAudio, ItemStatus, Library, LibraryConfig, ManagerConfig, QueueItem,
     QueueSnapshot, TrackFetcher,
 };
+#[cfg(not(windows))]
+use dz_offline::{Refusal, Vault};
 use dz_player::MediaSource;
 use iced::futures::stream::{self, StreamExt};
 use std::collections::{HashMap, HashSet};
@@ -141,6 +143,13 @@ fn decrypted(source: EncryptedSource, interrupted: &'static str) -> ByteStream {
 
 pub struct Offline {
     key_path: PathBuf,
+    /// The keyring that protects the key, and why it last refused.
+    #[cfg(not(windows))]
+    vault: Vault,
+    #[cfg(not(windows))]
+    refusal: Mutex<Option<Refusal>>,
+    /// Held while the library opens.
+    opening: Mutex<()>,
     /// `None` while the folder of the library cannot be used (an unplugged disk…).
     manager: RwLock<Option<DownloadManager>>,
     /// Why, in the user's words.
@@ -168,6 +177,11 @@ impl Offline {
     pub fn new(key_path: PathBuf) -> Self {
         Self {
             key_path,
+            #[cfg(not(windows))]
+            vault: Vault::none(),
+            #[cfg(not(windows))]
+            refusal: Mutex::new(None),
+            opening: Mutex::new(()),
             manager: RwLock::new(None),
             problem: Mutex::new(String::new()),
             paused_by_user: AtomicBool::new(false),
@@ -176,6 +190,19 @@ impl Offline {
             stored: Mutex::new(Stored::default()),
             downloads: Mutex::new(Downloads::default()),
         }
+    }
+
+    #[cfg(not(windows))]
+    pub fn with_vault(self, vault: Vault) -> Self {
+        Self { vault, ..self }
+    }
+
+    /// Opening the library may wait for a keyring.
+    fn can_wait(&self) -> bool {
+        #[cfg(windows)]
+        return false;
+        #[cfg(not(windows))]
+        self.vault.can_wait()
     }
 
     pub fn downloads(&self) -> Downloads {
@@ -276,6 +303,27 @@ impl Shared {
 
     /// Opens the library in `root`. Needs the runtime.
     pub fn open_library(self: &Arc<Self>, root: PathBuf) -> Result<(), Error> {
+        let _opening = lock(&self.offline.opening);
+        // It was already opening.
+        if self.offline.library().is_some_and(|l| l.root() == root) {
+            return Ok(());
+        }
+        let opened = self.load_library(root);
+        #[cfg(not(windows))]
+        {
+            *lock(&self.offline.refusal) = match &opened {
+                Err(Error::Keyring(refusal)) => Some(refusal.clone()),
+                _ => None,
+            };
+        }
+        if let Err(e) = &opened {
+            let text = self.offline_error(e).text;
+            lock(&self.offline.problem).clone_from(&text);
+        }
+        opened
+    }
+
+    fn load_library(self: &Arc<Self>, root: PathBuf) -> Result<(), Error> {
         let downloads = {
             let settings = self.settings.read().unwrap_or_else(|e| e.into_inner());
             settings.downloads.clone()
@@ -284,6 +332,8 @@ impl Shared {
             root,
             key_path: self.offline.key_path.clone(),
             max_size_mb: downloads.max_size_mb,
+            #[cfg(not(windows))]
+            vault: self.offline.vault.clone(),
         })?;
         let fetcher = Arc::new(Fetcher(Arc::downgrade(self)));
         let config = ManagerConfig::from_settings(&downloads);
@@ -299,21 +349,42 @@ impl Shared {
         Ok(())
     }
 
-    /// Opens the library of the settings at start. The app works without it.
+    /// Opens the library of the settings at start, in the background when there is a keyring to
+    /// wait for. The app works without it.
     pub fn start_offline(self: &Arc<Self>) {
-        if let Err(e) = self.open_library(self.offline_root()) {
-            tracing::warn!("no offline library: {e}");
-            let text = self.offline_error(&e).text;
-            lock(&self.offline.problem).clone_from(&text);
-            self.emit(BackendEvent::Error(text));
+        let shared = self.clone();
+        let open = move || match shared.open_library(shared.offline_root()) {
+            // The session may have opened first.
+            Ok(()) if shared.current().is_ok() => shared.downloads_back_online(),
+            Ok(()) => {}
+            Err(e) => {
+                tracing::warn!("no offline library: {e}");
+                shared.emit(BackendEvent::Error(shared.offline_error(&e).text));
+            }
+        };
+        if self.offline.can_wait() {
+            tokio::task::spawn_blocking(open);
+        } else {
+            open();
         }
         tokio::spawn(watch_metered(Arc::downgrade(self)));
     }
 
-    fn downloads_manager(&self) -> BackendResult<DownloadManager> {
-        self.offline
-            .manager()
-            .ok_or_else(|| BackendError::new(lock(&self.offline.problem).clone()))
+    /// The downloads, for something the user asks: a keyring that kept the library closed is
+    /// asked once more.
+    async fn downloads_manager(self: &Arc<Self>) -> BackendResult<DownloadManager> {
+        let ready = self.offline.manager();
+        #[cfg(not(windows))]
+        let ready = if ready.is_none() && lock(&self.offline.refusal).is_some() {
+            self.offline.vault.ask_again();
+            let shared = self.clone();
+            let open = move || shared.open_library(shared.offline_root());
+            let _ = tokio::task::spawn_blocking(open).await;
+            self.offline.manager()
+        } else {
+            ready
+        };
+        ready.ok_or_else(|| BackendError::new(lock(&self.offline.problem).clone()))
     }
 
     fn offline_error(&self, e: &Error) -> BackendError {
@@ -325,6 +396,12 @@ impl Shared {
             }
             Error::Unavailable(_) => i18n.t("error.not_available").to_owned(),
             Error::Fetch(e) => e.message.clone(),
+            #[cfg(not(windows))]
+            Error::Keyring(refusal) if refusal.is_temporary() => {
+                i18n.t("error.offline_locked").to_owned()
+            }
+            #[cfg(not(windows))]
+            Error::Keyring(_) => i18n.t("error.offline_key_gone").to_owned(),
             Error::InvalidDestination(_) => i18n.t("error.offline_folder").to_owned(),
             e => i18n.tf("error.offline", &[("error", &e.to_string())]),
         })
@@ -335,7 +412,7 @@ impl Shared {
         self: &Arc<Self>,
         f: impl FnOnce(&Shared, &DownloadManager) -> Result<T, Error> + Send + 'static,
     ) -> BackendResult<T> {
-        let manager = self.downloads_manager()?;
+        let manager = self.downloads_manager().await?;
         let shared = self.clone();
         let done = tokio::task::spawn_blocking(move || {
             let result = f(&shared, &manager);
@@ -515,6 +592,13 @@ impl Shared {
     }
 
     pub async fn clear_library(self: &Arc<Self>) -> BackendResult<()> {
+        // Nothing can read what it holds any more: a new key makes it start over.
+        #[cfg(not(windows))]
+        if *lock(&self.offline.refusal) == Some(Refusal::KeyGone) {
+            if let Err(e) = std::fs::remove_file(&self.offline.key_path) {
+                tracing::warn!("cannot remove the key of the offline library: {e}");
+            }
+        }
         self.on_library(|_, manager| {
             manager.cancel_all()?;
             for c in manager.library().collections(None)? {
@@ -532,7 +616,14 @@ impl Shared {
         let root = folder.unwrap_or_else(dz_core::paths::offline_dir);
         let moved = match self.offline.manager() {
             Some(manager) => manager.move_library(root).await,
-            None => self.open_library(root),
+            None => {
+                let shared = self.clone();
+                let open = move || shared.open_library(root);
+                match tokio::task::spawn_blocking(open).await {
+                    Ok(opened) => opened,
+                    Err(e) => return Err(BackendError::new(e.to_string())),
+                }
+            }
         };
         moved.map_err(|e| self.offline_error(&e))
     }

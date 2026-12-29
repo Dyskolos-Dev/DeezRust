@@ -15,6 +15,10 @@ mod index;
 mod keystore;
 mod library;
 mod manager;
+#[cfg(not(windows))]
+mod secret_service;
+#[cfg(not(windows))]
+mod vault;
 
 pub use error::{Error, Result};
 pub use fetch::{ByteStream, FetchError, FetchedAudio, TrackFetcher};
@@ -26,3 +30,5 @@ pub use manager::{
     DownloadManager, Event, ItemStatus, ManagerConfig, QueueItem, QueueSnapshot, SyncReport,
     COVER_SIZE,
 };
+#[cfg(not(windows))]
+pub use vault::{Refusal, Vault};

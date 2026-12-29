@@ -69,6 +69,25 @@ impl App {
         };
         show.chain(window::minimize(main, false))
             .chain(window::gain_focus(main))
+            .chain(raise(main))
+    }
+
+    /// Takes the main window out of the way of the mini-player.
+    pub(super) fn minimize_main(&self) -> Task<Message> {
+        let Some(main) = self.main_window else {
+            return Task::none();
+        };
+        #[cfg(windows)]
+        return window::minimize(main, true);
+        // On Wayland nothing could bring it back.
+        #[cfg(not(windows))]
+        window::run(main, |w| crate::wayland::is_wayland(w)).then(move |wayland| {
+            if wayland {
+                Task::none()
+            } else {
+                window::minimize(main, true)
+            }
+        })
     }
 
     pub(super) fn quit(&mut self) -> Task<Message> {
@@ -258,6 +277,38 @@ impl App {
             _ => None,
         }
     }
+}
+
+/// Brings a window to the front where asking for the focus is not enough.
+#[cfg(windows)]
+fn raise(_id: window::Id) -> Task<Message> {
+    Task::none()
+}
+
+/// On Wayland: with what the launcher gave the start that asks for it, or as a window that wants
+/// attention.
+#[cfg(not(windows))]
+fn raise(id: window::Id) -> Task<Message> {
+    let token = crate::instance::take_token();
+    let raised = window::run(id, move |w| {
+        if !crate::wayland::is_wayland(w) {
+            return true;
+        }
+        let Some(token) = token else {
+            return false;
+        };
+        let activated = crate::wayland::activate(w, token);
+        activated
+            .map_err(|e| tracing::warn!("the window does not come to the front: {e}"))
+            .is_ok()
+    });
+    raised.then(move |raised| {
+        if raised {
+            Task::none()
+        } else {
+            window::request_user_attention(id, Some(window::UserAttention::Informational))
+        }
+    })
 }
 
 /// The window for Windows' media controls.
