@@ -14,7 +14,7 @@ png = "0.17"
 # Pure IPC client (Windows named pipe / unix socket): builds everywhere.
 discord-rich-presence = "1.1"
 
-# Everything below talks to Windows APIs; other platforms get no-op fallbacks (see each module).
+# Everything below talks to Windows APIs.
 [target.'cfg(windows)'.dependencies]
 souvlaki = "0.9"
 tray-icon = "0.28"
@@ -23,3 +23,17 @@ notify-rust = "4.19"
 winreg = "0.56"
 # The title bar's colours and material (DWM); same version as the app's.
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
+# The Linux desktop is D-Bus (pure Rust, no libdbus nor GTK) and X11. zbus must stay on `async-io`,
+# as the rest of the tree uses it: its `tokio` feature would win for everyone and panic outside a
+# tokio runtime.
+[target.'cfg(target_os = "linux")'.dependencies]
+# Covers for the notifications, which only take a file (same version as dz-deezer's).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+global-hotkey = "0.11"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Presses keys on a virtual X server (tests/linux.rs).
+x11rb = { version = "0.13", features = ["xtest"] }

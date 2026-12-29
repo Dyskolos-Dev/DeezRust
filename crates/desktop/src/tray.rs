@@ -7,9 +7,13 @@
 //! The icon is the DeezRust logo, one of the PNG variants of `assets/brand/generated/`.
 //!
 //! Create the [`Tray`] on the UI thread and keep it alive; dropping it removes the icon.
-//! On other platforms it does nothing.
+//! On Linux the icon is a StatusNotifierItem (D-Bus), which only shows where something displays
+//! those: ask [`Tray::is_available`] before hiding a window in it. On other platforms it does
+//! nothing.
 
-use crate::{DesktopEvent, EventSender};
+use crate::DesktopEvent;
+#[cfg(not(target_os = "linux"))]
+use crate::EventSender;
 use dz_core::Track;
 
 /// Menu texts; pass translated ones (the app has FR/EN) and call [`Tray::set_labels`] when the
@@ -119,7 +123,13 @@ pub fn default_icon_rgba() -> Vec<u8> {
         .expect("the embedded logo is a valid RGBA PNG")
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(not(target_os = "linux"))]
 pub use imp::Tray;
+#[cfg(target_os = "linux")]
+pub use linux::Tray;
 
 #[cfg(windows)]
 mod imp {
@@ -230,6 +240,11 @@ mod imp {
             })
         }
 
+        /// The icon can be seen: always here, see the Linux one.
+        pub fn is_available(&self) -> bool {
+            true
+        }
+
         /// The current track (`None` = nothing playing) and whether it plays: updates the track
         /// line, the Play/Pause label and the tooltip.
         pub fn set_now_playing(&mut self, track: Option<&Track>, playing: bool) {
@@ -282,7 +297,7 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use super::*;
 
@@ -292,6 +307,10 @@ mod imp {
     impl Tray {
         pub fn new(_labels: TrayLabels, _events: EventSender) -> Result<Self, TrayError> {
             Ok(Self)
+        }
+
+        pub fn is_available(&self) -> bool {
+            false
         }
 
         pub fn set_now_playing(&mut self, _track: Option<&Track>, _playing: bool) {}
