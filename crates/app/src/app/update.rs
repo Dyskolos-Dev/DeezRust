@@ -396,6 +396,8 @@ impl App {
             Message::OpenUrl(url) => {
                 if let Err(e) = open::that_detached(&url) {
                     tracing::warn!("could not open {url}: {e}");
+                    let text = self.i18n.tf("error.open_url", &[("url", &url)]);
+                    self.toast(ToastKind::Error, text);
                 }
                 Task::none()
             }

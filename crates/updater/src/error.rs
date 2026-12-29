@@ -28,6 +28,12 @@ pub enum UpdateError {
     Io(#[from] std::io::Error),
     #[error("could not launch the installer: {0}")]
     Launch(std::io::Error),
+    #[error("the new version could not take the place of this one: {0}")]
+    Replace(std::io::Error),
+    #[error("the new version is installed but could not be started: {0}")]
+    Relaunch(std::io::Error),
+    #[error("this copy of DeezRust is updated by hand")]
+    ByHand,
     #[error("no update has been downloaded")]
     NothingToInstall,
 }

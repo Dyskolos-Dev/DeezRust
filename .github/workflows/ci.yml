@@ -4,8 +4,11 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
-  check:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -13,6 +16,32 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The same everywhere: once is enough.
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # In the environment that builds the Linux packages (packaging/linux/Dockerfile).
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/linux/registry
+            ~/linux/target
+          key: linux-check-${{ hashFiles('packaging/linux/Dockerfile', 'Cargo.lock') }}
+          restore-keys: linux-check-
+      - name: Start the Linux environment
+        run: |
+          docker build -t deezrust-linux - < packaging/linux/Dockerfile
+          mkdir -p ~/linux/registry ~/linux/target
+          docker run -d --init --name linux -e XDG_RUNTIME_DIR=/tmp -v "$PWD:/src" \
+            -v ~/linux/registry:/root/.cargo/registry -v ~/linux/target:/target \
+            deezrust-linux sleep infinity
+      - run: docker exec linux cargo clippy --workspace --all-targets -- -D warnings
+      - run: docker exec linux cargo test --workspace
+      - name: Let the cache read what root wrote
+        if: always()
+        run: sudo chown -R "$USER" ~/linux

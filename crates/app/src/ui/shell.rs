@@ -116,6 +116,11 @@ fn update_banner<'a>(app: &'a App, cx: &Ctx<'a>) -> Option<Element<'a>> {
         bar = bar.push(action("updates.notes", Message::ShowUpdateNotes));
     }
     match &app.update_status {
+        UpdateStatus::Available { .. } if !app.installation.updates_itself() => {
+            bar = bar
+                .push(action("updates.open_page", app.open_release()))
+                .push(action("updates.skip", Message::SkipUpdate));
+        }
         UpdateStatus::Available { .. } => {
             bar = bar
                 .push(action("updates.download", Message::DownloadUpdate))

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=DeezRust
+GenericName=Music Player
+GenericName[fr]=Lecteur de musique
+Comment=Listen to your music on Deezer (unofficial client)
+Comment[fr]=Écoutez votre musique sur Deezer (client non officiel)
+Keywords=music;player;audio;streaming;deezer;podcast;
+Keywords[fr]=musique;lecteur;audio;streaming;deezer;podcast;
+Exec=deezrust
+Icon=deezrust
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupNotify=true
+StartupWMClass=deezrust

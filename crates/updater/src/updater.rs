@@ -1,5 +1,6 @@
 use crate::checksum::{self, parse_sha256sums, to_hex};
 use crate::error::{Result, UpdateError};
+use crate::install::{self, Installation};
 use crate::release::{select_release, GithubRelease, UpdateInfo};
 use crate::skip;
 use dz_core::settings::{UpdateChannel, Updates};
@@ -74,6 +75,8 @@ struct ReleaseCache {
 struct Downloaded {
     info: UpdateInfo,
     installer: PathBuf,
+    /// Its SHA-256.
+    digest: String,
 }
 
 type ExitHandler = Arc<dyn Fn() + Send + Sync>;
@@ -81,6 +84,7 @@ type ExitHandler = Arc<dyn Fn() + Send + Sync>;
 pub struct Updater {
     repo: String,
     current: Version,
+    installation: Installation,
     api_base: String,
     cache_dir: PathBuf,
     config_dir: PathBuf,
@@ -112,6 +116,7 @@ impl Updater {
         Self {
             repo: repo.into(),
             current,
+            installation: Installation::detect(),
             api_base: API_BASE.to_string(),
             cache_dir: dz_core::paths::cache_dir().join("updates"),
             config_dir: dz_core::paths::config_dir(),
@@ -139,8 +144,14 @@ impl Updater {
         self
     }
 
-    /// Called by [`Updater::apply`] once the installer is running: the app must quit now so the
-    /// installer can replace its files.
+    /// Install as this one would, rather than as the running program was.
+    pub fn with_installation(mut self, installation: Installation) -> Self {
+        self.installation = installation;
+        self
+    }
+
+    /// Called by [`Updater::apply`] once the installer is running, or the new version waits to
+    /// start: the app must quit now.
     pub fn with_exit_handler(mut self, handler: impl Fn() + Send + Sync + 'static) -> Self {
         self.exit_handler = Some(Arc::new(handler));
         self
@@ -148,6 +159,10 @@ impl Updater {
 
     pub fn current_version(&self) -> &Version {
         &self.current
+    }
+
+    pub fn installation(&self) -> &Installation {
+        &self.installation
     }
 
     pub fn channel(&self) -> UpdateChannel {
@@ -206,7 +221,9 @@ impl Updater {
     async fn check_inner(&self, honour_skip: bool) -> Result<Option<UpdateInfo>> {
         self.set_status(UpdateStatus::Checking);
         let found = match self.fetch_releases().await {
-            Ok(releases) => select_release(&releases, &self.current, self.channel()),
+            Ok(releases) => {
+                select_release(&releases, &self.current, self.channel(), &self.installation)
+            }
             Err(e) => {
                 self.set_status(UpdateStatus::Error(e.to_string()));
                 return Err(e);
@@ -320,17 +337,22 @@ impl Updater {
     /// Download the installer of `info` to the cache dir and verify it against `SHA256SUMS`.
     /// Returns the path of the verified installer; [`Updater::status`] becomes
     /// `Downloading(pct)` then `ReadyToInstall`. A file already downloaded and valid is reused.
+    /// Refused when the user is the one who installs new versions.
     pub async fn download(
         &self,
         info: &UpdateInfo,
         progress: impl FnMut(DownloadProgress),
     ) -> Result<PathBuf> {
+        if !self.installation.updates_itself() {
+            return Err(UpdateError::ByHand);
+        }
         self.set_status(UpdateStatus::Downloading(0));
         match self.download_inner(info, progress).await {
-            Ok(path) => {
+            Ok((path, digest)) => {
                 *lock(&self.downloaded) = Some(Downloaded {
                     info: info.clone(),
                     installer: path.clone(),
+                    digest,
                 });
                 self.prune_downloads(&info.version);
                 self.set_status(UpdateStatus::ReadyToInstall(info.clone()));
@@ -347,7 +369,7 @@ impl Updater {
         &self,
         info: &UpdateInfo,
         mut progress: impl FnMut(DownloadProgress),
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, String)> {
         let sums_asset = info
             .checksums
             .as_ref()
@@ -382,7 +404,7 @@ impl Updater {
                     downloaded: size,
                     total: Some(size),
                 });
-                return Ok(target);
+                return Ok((target, expected));
             }
         }
 
@@ -407,7 +429,7 @@ impl Updater {
             return Err(e);
         }
         tokio::fs::rename(&part, &target).await?;
-        Ok(target)
+        Ok((target, expected))
     }
 
     /// Stream `url` into `dest`; returns the SHA-256 (hex) of what was written.
@@ -462,13 +484,11 @@ impl Updater {
         lock(&self.downloaded).as_ref().map(|d| d.installer.clone())
     }
 
-    /// Launch the downloaded installer silently and detached, then call the exit handler:
-    /// the app must quit so that the installer can replace it (it relaunches the app itself).
+    /// Install the downloaded version, then call the exit handler: the app must quit, and starts
+    /// again by itself. On Windows, the installer runs silently and detached, and waits for the app
+    /// to end; an AppImage is replaced right away.
     pub fn apply(&self) -> Result<()> {
-        let installer = self
-            .downloaded_installer()
-            .ok_or(UpdateError::NothingToInstall)?;
-        launch_installer(&installer, &installer_args(false))?;
+        self.install(true)?;
         *lock(&self.install_on_exit) = false;
         if let Some(handler) = &self.exit_handler {
             handler();
@@ -489,16 +509,30 @@ impl Updater {
         *lock(&self.install_on_exit)
     }
 
-    /// To call once while the app shuts down: launches the installer if [`Updater::apply_on_exit`]
-    /// was requested (silently, without relaunching the app). Returns whether it did.
+    /// To call once while the app shuts down: installs the new version if
+    /// [`Updater::apply_on_exit`] was requested, without starting it. Returns whether it did.
     pub fn run_exit_hook(&self) -> Result<bool> {
         let scheduled = std::mem::take(&mut *lock(&self.install_on_exit));
-        match (scheduled, self.downloaded_installer()) {
-            (true, Some(installer)) => {
-                launch_installer(&installer, &installer_args(true))?;
-                Ok(true)
+        if !scheduled || self.downloaded_installer().is_none() {
+            return Ok(false);
+        }
+        self.install(false)?;
+        Ok(true)
+    }
+
+    fn install(&self, start_again: bool) -> Result<()> {
+        let downloaded = lock(&self.downloaded).clone();
+        let new = downloaded.ok_or(UpdateError::NothingToInstall)?;
+        match &self.installation {
+            Installation::Setup => launch_installer(&new.installer, &installer_args(!start_again)),
+            Installation::AppImage(file) => {
+                install::replace(file, &new.installer, &new.digest)?;
+                if start_again {
+                    install::start_after_us(file)?;
+                }
+                Ok(())
             }
-            _ => Ok(false),
+            Installation::ReadOnlyAppImage(_) | Installation::Package => Err(UpdateError::ByHand),
         }
     }
 
@@ -513,7 +547,8 @@ impl Updater {
         }
         self.set_channel(updates.channel);
         let found = self.check().await?;
-        if let (Some(info), true) = (&found, updates.auto_install) {
+        let install = updates.auto_install && self.installation.updates_itself();
+        if let (Some(info), true) = (&found, install) {
             self.download(info, |_| {}).await?;
             self.apply_on_exit()?;
         }

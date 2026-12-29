@@ -9,14 +9,16 @@ export MSYS_NO_PATHCONV=1
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 name="dzlinux-$(basename "$root" | tr -c 'A-Za-z0-9\n' '-' | cut -c1-24)-$(printf %s "$root" | cksum | cut -d' ' -f1)"
-image=deezrust-linux
+# Another Dockerfile, another image.
+image=deezrust-linux:$(tr -d '\r' < packaging/linux/Dockerfile | cksum | cut -d' ' -f1)
 if [ "${1:-}" = --clean ]; then
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker volume rm "$name" >/dev/null 2>&1 || true
   exit
 fi
 docker image inspect $image >/dev/null 2>&1 || docker build -t $image - < packaging/linux/Dockerfile
-if [ -z "$(docker ps -q -f "name=^$name\$")" ]; then
+running=$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' "$name" 2>/dev/null || true)
+if [ "$running" != "true $image" ]; then
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker run -d --init --name "$name" -e CARGO_BUILD_JOBS="${JOBS:-8}" -e XDG_RUNTIME_DIR=/tmp \
     -v dz-cargo:/root/.cargo/registry -v "$name":/target $image sleep infinity >/dev/null

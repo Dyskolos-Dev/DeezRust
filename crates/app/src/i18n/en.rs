@@ -165,6 +165,7 @@ pub const STRINGS: &[(&str, &str)] = &[
         "error.offline_locked",
         "The offline library is protected by your keyring, which is locked or not available. Unlock it, then try again.",
     ),
+    ("error.open_url", "Could not open {url}"),
     ("error.playback", "Cannot play “{title}”: {error}"),
     (
         "error.server",
@@ -573,11 +574,23 @@ pub const STRINGS: &[(&str, &str)] = &[
         "settings.updates.auto_install_desc",
         "Downloads the update and installs it when you quit DeezRust.",
     ),
+    (
+        "settings.updates.auto_install_appimage",
+        "Downloads the update and replaces the AppImage file with it when you quit DeezRust.",
+    ),
     ("settings.updates.beta", "Beta"),
+    (
+        "settings.updates.by_hand",
+        "Not for this package: DeezRust tells you about new versions, and you install them from their page.",
+    ),
     ("settings.updates.channel", "Channel"),
     (
         "settings.updates.channel_desc",
         "Beta gets new features earlier; they can be unstable.",
+    ),
+    (
+        "settings.updates.read_only_appimage",
+        "Not here: DeezRust cannot write to the folder of its AppImage. Move the file to a folder of yours, or install new versions from their page.",
     ),
     ("settings.updates.stable", "Stable"),
     ("settings.updates.title", "Updates"),
@@ -686,6 +699,10 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("tray.quit", "Quit"),
     ("tray.show", "Show DeezRust"),
     ("updates.available", "Version {version} is available."),
+    (
+        "updates.available_by_hand",
+        "Version {version} is available: download it from its page, then install it.",
+    ),
     ("updates.banner_available", "Update {version} available"),
     ("updates.banner_ready", "Update {version} ready to install"),
     ("updates.check_now", "Check now"),
@@ -699,7 +716,16 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("updates.failed", "The check failed: {error}"),
     ("updates.install", "Install and restart"),
     ("updates.later", "Later"),
+    (
+        "updates.not_replaced",
+        "The new version could not replace this one, which stays as it is: {error}",
+    ),
+    (
+        "updates.not_started",
+        "The new version is installed: quit DeezRust and open it again.",
+    ),
     ("updates.notes", "Release notes"),
+    ("updates.open_page", "Open the download page"),
     ("updates.ready", "Version {version} is ready to install."),
     (
         "updates.ready_on_exit",
