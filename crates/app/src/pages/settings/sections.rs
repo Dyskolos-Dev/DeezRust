@@ -591,7 +591,8 @@ pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             ),
         );
     }
-    stack(vec![
+    let no_hotkeys = dz_desktop::hotkeys::unavailable().is_some();
+    let mut groups = vec![
         group(cx, cx.t("settings.system.window"), window),
         group(
             cx,
@@ -607,9 +608,13 @@ pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 toggle_row(
                     cx,
                     cx.t("settings.system.global_hotkeys"),
-                    Some(cx.t("settings.system.global_hotkeys_desc")),
-                    y.global_hotkeys,
-                    Some(|v| s(SettingsMsg::GlobalHotkeys(v))),
+                    Some(cx.t(if no_hotkeys {
+                        "settings.system.global_hotkeys_none"
+                    } else {
+                        "settings.system.global_hotkeys_desc"
+                    })),
+                    y.global_hotkeys && !no_hotkeys,
+                    (!no_hotkeys).then_some(|v| s(SettingsMsg::GlobalHotkeys(v))),
                 ),
                 shortcut(cx, cx.t("keys.space"), cx.t("shortcut.play_pause")),
                 shortcut(cx, "Ctrl + F", cx.t("shortcut.search")),
@@ -617,7 +622,9 @@ pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 shortcut(cx, "Alt + ← / →", cx.t("shortcut.back_forward")),
             ],
         ),
-        group(
+    ];
+    if !no_hotkeys {
+        groups.push(group(
             cx,
             cx.t("settings.system.global_hotkeys"),
             vec![
@@ -625,8 +632,9 @@ pub fn system<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
                 shortcut(cx, "Ctrl + Alt + → / ←", cx.t("shortcut.next_previous")),
                 shortcut(cx, "Ctrl + Alt + ↑ / ↓", cx.t("shortcut.volume")),
             ],
-        ),
-    ])
+        ));
+    }
+    stack(groups)
 }
 
 pub fn language<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {

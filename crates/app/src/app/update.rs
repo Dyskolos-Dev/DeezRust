@@ -44,6 +44,10 @@ impl App {
                 self.style_title_bar();
                 Task::none()
             }
+            Message::MainSize(size) => {
+                self.main_size = Some(size);
+                Task::none()
+            }
             Message::Desktop(event) => self.on_desktop(event),
             Message::SystemTheme(mode) => {
                 self.system_dark = !matches!(mode, Mode::Light);

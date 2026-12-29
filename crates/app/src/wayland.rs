@@ -12,6 +12,12 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
 
+/// Whether winit opens its windows on Wayland: it goes by the same variables.
+pub fn in_use() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET")
+}
+
 pub fn is_wayland(window: &dyn Window) -> bool {
     let display = window.display_handle().map(|d| d.as_raw());
     matches!(display, Ok(RawDisplayHandle::Wayland(_)))

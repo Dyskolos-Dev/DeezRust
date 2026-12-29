@@ -527,6 +527,10 @@ pub const STRINGS: &[(&str, &str)] = &[
         "settings.system.global_hotkeys_desc",
         "Controls playback from any application.",
     ),
+    (
+        "settings.system.global_hotkeys_none",
+        "Not available under Wayland, which keeps the keyboard to the window in use. Media keys still work.",
+    ),
     ("settings.system.keys", "Keyboard"),
     ("settings.system.media_keys", "Media keys"),
     (

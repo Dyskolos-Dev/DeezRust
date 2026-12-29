@@ -1297,6 +1297,13 @@ async fn closing_hides_in_the_tray_only_when_it_can_come_back() {
     let _show = app.update(Message::Desktop(DesktopEvent::ShowWindow));
     assert!(!app.main_hidden);
 
+    // The tray goes away: the window comes back.
+    let _hide = app.update(Message::CloseRequested(main));
+    let _show = app.update(Message::Desktop(DesktopEvent::TrayAvailable(false)));
+    assert!(!app.main_hidden && !app.tray);
+    let _nothing = app.update(Message::Desktop(DesktopEvent::TrayAvailable(true)));
+    assert!(app.tray);
+
     // No tray, or not wanted: closing quits.
     app.tray = false;
     let _quit = app.update(Message::CloseRequested(main));
@@ -1305,6 +1312,25 @@ async fn closing_hides_in_the_tray_only_when_it_can_come_back() {
     app.settings.system.close_to_tray = false;
     let _quit = app.update(Message::CloseRequested(main));
     assert!(!app.main_hidden);
+}
+
+/// Wayland cannot hide a window: it is closed without quitting, and another one opens.
+#[tokio::test]
+async fn hiding_on_wayland_closes_the_window_and_opens_another() {
+    let mut app = logged_in(Settings::default()).await;
+    let main = app.main_window.unwrap();
+    app.tray = true;
+    app.hides_by_closing = true;
+    let _hide = app.update(Message::CloseRequested(main));
+    assert!(app.main_hidden && app.main_window.is_none());
+    let _size = app.update(Message::MainSize(Size::new(1000.0, 700.0)));
+    let _closed = app.update(Message::WindowClosed(main));
+    assert!(app.main_hidden, "it did not quit or come back");
+
+    let _show = app.update(Message::Desktop(DesktopEvent::ShowWindow));
+    let again = app.main_window.expect("another window");
+    assert!(again != main && !app.main_hidden);
+    assert_eq!(app.main_size, Some(Size::new(1000.0, 700.0)));
 }
 
 /// Linux desktops without a notification area do not offer to close there.

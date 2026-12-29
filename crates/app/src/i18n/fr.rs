@@ -572,6 +572,10 @@ pub const STRINGS: &[(&str, &str)] = &[
         "settings.system.global_hotkeys_desc",
         "Contrôle la lecture depuis n'importe quelle application.",
     ),
+    (
+        "settings.system.global_hotkeys_none",
+        "Indisponibles sous Wayland, qui réserve le clavier à la fenêtre active. Les touches multimédias fonctionnent.",
+    ),
     ("settings.system.keys", "Clavier"),
     ("settings.system.media_keys", "Touches multimédias"),
     (
