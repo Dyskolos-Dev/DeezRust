@@ -1,8 +1,8 @@
 //! Optional toast on track change ("Title — Artists, Album").
 //!
 //! Toasts are shown from a small thread so a slow shell never stalls the app. Each track is
-//! announced once (resuming or seeking within it does not repeat the toast). On non-Windows
-//! platforms nothing is shown.
+//! announced once (resuming or seeking within it does not repeat the toast). On Linux they go to the
+//! notification service over D-Bus, with the cover. On other platforms nothing is shown.
 
 use dz_core::Track;
 use std::sync::mpsc::{self, Sender};
@@ -37,12 +37,14 @@ pub struct Notifier {
 impl Notifier {
     /// `app_id`: the Windows AppUserModelID the toast is attributed to. `None` uses the
     /// shell's default, which always displays; set the id the installer registers
-    /// (shortcut with the same AUMID) to get the DeezRust name and icon on toasts.
+    /// (shortcut with the same AUMID) to get the DeezRust name and icon on toasts. Linux does
+    /// not need it: toasts are always under the DeezRust name.
     pub fn spawn(enabled: bool, app_id: Option<String>) -> Self {
         let (tx, rx) = mpsc::channel::<Command>();
         let spawned = std::thread::Builder::new()
             .name("dz-notify".into())
             .spawn(move || {
+                let mut toaster = Toaster::new(app_id);
                 let mut enabled = enabled;
                 let mut last_id = None;
                 while let Ok(cmd) = rx.recv() {
@@ -50,7 +52,7 @@ impl Notifier {
                         Command::SetEnabled(on) => enabled = on,
                         Command::Track(track) => {
                             if enabled && last_id != Some(track.id) {
-                                show(&track, app_id.as_deref());
+                                toaster.show(&track);
                             }
                             // Remember it even when disabled: enabling mid-track must not toast it.
                             last_id = Some(track.id);
@@ -81,24 +83,41 @@ impl Drop for Notifier {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::Toaster;
+
+/// Shows the toasts, on the thread of [`Notifier`].
 #[cfg(windows)]
-fn show(track: &Track, app_id: Option<&str>) {
-    let (title, body) = toast_text(track);
-    let mut toast = notify_rust::Notification::new();
-    toast.summary(&title).body(&body);
-    if let Some(logo) = logo_file() {
-        toast.image_path(&logo.to_string_lossy());
+struct Toaster {
+    app_id: Option<String>,
+}
+
+#[cfg(windows)]
+impl Toaster {
+    fn new(app_id: Option<String>) -> Self {
+        Self { app_id }
     }
-    if let Some(id) = app_id {
-        toast.app_id(id);
-    }
-    if let Err(e) = toast.show() {
-        tracing::debug!("toast failed: {e}");
+
+    fn show(&mut self, track: &Track) {
+        let (title, body) = toast_text(track);
+        let mut toast = notify_rust::Notification::new();
+        toast.summary(&title).body(&body);
+        if let Some(logo) = logo_file() {
+            toast.image_path(&logo.to_string_lossy());
+        }
+        if let Some(id) = &self.app_id {
+            toast.app_id(id);
+        }
+        if let Err(e) = toast.show() {
+            tracing::debug!("toast failed: {e}");
+        }
     }
 }
 
 /// The logo as a file (toasts only take a path), written to the cache folder once.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn logo_file() -> Option<std::path::PathBuf> {
     static LOGO: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     LOGO.get_or_init(|| {
@@ -111,11 +130,20 @@ fn logo_file() -> Option<std::path::PathBuf> {
     .clone()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/brand/generated/icon-256.png");
 
-#[cfg(not(windows))]
-fn show(_track: &Track, _app_id: Option<&str>) {}
+#[cfg(not(any(windows, target_os = "linux")))]
+struct Toaster;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+impl Toaster {
+    fn new(_app_id: Option<String>) -> Self {
+        Self
+    }
+
+    fn show(&mut self, _track: &Track) {}
+}
 
 #[cfg(test)]
 mod tests {

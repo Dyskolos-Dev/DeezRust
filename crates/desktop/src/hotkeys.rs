@@ -5,7 +5,9 @@
 //! `"Ctrl+Alt+Right"`) and can be switched on and off live ([`Hotkeys::set_enabled`]).
 //!
 //! The text format is parsed by [`Hotkey`]'s `FromStr` on every platform (so it is testable
-//! anywhere); registering with the OS is Windows-only, elsewhere [`Hotkeys`] is a no-op.
+//! anywhere). They are registered with the OS on Windows and on X11. Wayland keeps the keyboard to
+//! the focused window: there every shortcut comes back as a [`RegisterFailure`] and
+//! [`unavailable`] says why. Elsewhere [`Hotkeys`] is a no-op.
 //!
 //! [`Hotkeys::new`] must run on the UI thread (Windows delivers hotkey messages through its
 //! event loop); keep the value alive as long as the shortcuts should work.
@@ -314,14 +316,39 @@ pub struct RegisterFailure {
 // OS registration
 // ---------------------------------------------------------------------------------------------
 
-#[cfg(windows)]
-pub use win::Hotkeys;
+/// Why no global shortcut can work in this session, if so; the same for as long as it lasts.
+/// `None` does not promise that every shortcut is free, see [`RegisterFailure`].
+pub fn unavailable() -> Option<&'static str> {
+    #[cfg(windows)]
+    return None;
+    #[cfg(target_os = "linux")]
+    return session_without_shortcuts(|name| std::env::var(name).unwrap_or_default());
+    #[cfg(not(any(windows, target_os = "linux")))]
+    return Some("global shortcuts are not supported on this system");
+}
 
-#[cfg(not(windows))]
+/// The GlobalShortcuts portal is not used on Wayland: it answers after the user went through a
+/// dialog, some compositors ignore the keys asked for, and others do not have it at all.
+#[cfg(target_os = "linux")]
+fn session_without_shortcuts(env: impl Fn(&str) -> String) -> Option<&'static str> {
+    if !env("WAYLAND_DISPLAY").is_empty() || env("XDG_SESSION_TYPE") == "wayland" {
+        // XWayland would accept them, and only see the keys typed in X11 windows.
+        Some("Wayland keeps the keyboard to the focused window")
+    } else if env("DISPLAY").is_empty() {
+        Some("there is no X server")
+    } else {
+        None
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub use os::Hotkeys;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use fallback::Hotkeys;
 
-#[cfg(windows)]
-mod win {
+#[cfg(any(windows, target_os = "linux"))]
+mod os {
     use super::*;
     use global_hotkey::hotkey::{Code, HotKey, Modifiers as GhModifiers};
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -379,7 +406,8 @@ mod win {
     }
 
     pub struct Hotkeys {
-        manager: GlobalHotKeyManager,
+        /// On Linux only while the shortcuts are on: its thread polls the X server.
+        manager: Option<GlobalHotKeyManager>,
         bindings: Bindings,
         enabled: bool,
         registered: Vec<HotKey>,
@@ -395,7 +423,11 @@ mod win {
             events: EventSender,
         ) -> Result<(Self, Vec<RegisterFailure>), String> {
             install_handler();
-            let manager = GlobalHotKeyManager::new().map_err(|e| e.to_string())?;
+            let manager = if cfg!(windows) {
+                Some(GlobalHotKeyManager::new().map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
             let mut this = Self {
                 manager,
                 bindings,
@@ -430,8 +462,14 @@ mod win {
         /// Unregister everything, then register the current bindings if enabled.
         fn apply(&mut self) -> Vec<RegisterFailure> {
             if !self.registered.is_empty() {
-                let _ = self.manager.unregister_all(&self.registered);
+                if let Some(manager) = &self.manager {
+                    let _ = manager.unregister_all(&self.registered);
+                }
                 self.registered.clear();
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(reason) = self.connect() {
+                return self.all_failed(&reason);
             }
             let mut actions = HashMap::new();
             let mut failures = Vec::new();
@@ -439,7 +477,8 @@ mod win {
                 for action in HotkeyAction::ALL {
                     let hotkey = self.bindings.get(action).clone();
                     let result = to_os(&hotkey).and_then(|os| {
-                        self.manager.register(os).map_err(|e| e.to_string())?;
+                        let manager = self.manager.as_ref().ok_or("not started")?;
+                        manager.register(os).map_err(|e| e.to_string())?;
                         Ok(os)
                     });
                     match result {
@@ -455,6 +494,12 @@ mod win {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            if !self.registered.is_empty() && !self.answers() {
+                self.manager = None;
+                self.registered.clear();
+                return self.all_failed("the X server does not answer");
+            }
             if let Ok(mut route) = ROUTE.lock() {
                 *route = Some(Route {
                     actions,
@@ -463,11 +508,53 @@ mod win {
             }
             failures
         }
+
+        /// Starts the manager when the shortcuts are on, ends it when they are off. Returns why
+        /// it cannot work.
+        #[cfg(target_os = "linux")]
+        fn connect(&mut self) -> Option<String> {
+            if !self.enabled {
+                self.manager = None;
+                return None;
+            }
+            if let Some(reason) = unavailable() {
+                return Some(reason.into());
+            }
+            if self.manager.is_none() {
+                match GlobalHotKeyManager::new() {
+                    Ok(manager) => self.manager = Some(manager),
+                    Err(e) => return Some(e.to_string()),
+                }
+            }
+            None
+        }
+
+        /// global-hotkey answers "registered" to everything once its thread ended, as it does
+        /// when it cannot talk to the X server. A living one refuses the same shortcut twice.
+        #[cfg(target_os = "linux")]
+        fn answers(&self) -> bool {
+            match (&self.manager, self.registered.first()) {
+                (Some(manager), Some(first)) => manager.register(*first).is_err(),
+                _ => false,
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        fn all_failed(&self, reason: &str) -> Vec<RegisterFailure> {
+            let failed = |action| RegisterFailure {
+                action,
+                hotkey: self.bindings.get(action).clone(),
+                reason: reason.into(),
+            };
+            HotkeyAction::ALL.into_iter().map(failed).collect()
+        }
     }
 
     impl Drop for Hotkeys {
         fn drop(&mut self) {
-            let _ = self.manager.unregister_all(&self.registered);
+            if let Some(manager) = &self.manager {
+                let _ = manager.unregister_all(&self.registered);
+            }
             if let Ok(mut route) = ROUTE.lock() {
                 *route = None;
             }
@@ -475,7 +562,7 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod fallback {
     use super::*;
 
@@ -619,17 +706,37 @@ mod tests {
         assert_eq!(HotkeyAction::VolumeDown.event(), DesktopEvent::VolumeDown);
     }
 
-    #[cfg(windows)]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shortcuts_need_an_x11_session() {
+        let session = |vars: &'static [(&str, &str)]| {
+            session_without_shortcuts(|name| {
+                let var = vars.iter().find(|(n, _)| *n == name);
+                var.map(|(_, value)| value.to_string()).unwrap_or_default()
+            })
+        };
+        assert_eq!(
+            session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "x11")]),
+            None
+        );
+        assert_eq!(session(&[("DISPLAY", ":0")]), None);
+        // XWayland gives a DISPLAY too.
+        assert!(session(&[("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0")]).is_some());
+        assert!(session(&[("DISPLAY", ":0"), ("XDG_SESSION_TYPE", "wayland")]).is_some());
+        assert!(session(&[]).is_some());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn every_default_binding_converts_for_the_os() {
         let b = Bindings::default();
         for action in HotkeyAction::ALL {
-            win::to_os(b.get(action)).unwrap_or_else(|e| panic!("{action:?}: {e}"));
+            os::to_os(b.get(action)).unwrap_or_else(|e| panic!("{action:?}: {e}"));
         }
         // Distinct shortcuts give distinct OS ids.
         let ids: std::collections::HashSet<u32> = HotkeyAction::ALL
             .iter()
-            .map(|a| win::to_os(b.get(*a)).unwrap().id())
+            .map(|a| os::to_os(b.get(*a)).unwrap().id())
             .collect();
         assert_eq!(ids.len(), 5);
     }
