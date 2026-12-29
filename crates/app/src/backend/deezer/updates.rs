@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 const REPOSITORY: &str = "Dyskolos-Dev/DeezRust";
+/// Another GitHub, for a build that tries an update out (packaging/README.md). Fixed when
+/// compiling: what people run always asks the real one.
+const API: Option<&str> = option_env!("DEEZRUST_UPDATE_API");
 
 pub struct Updates {
     shared: Arc<Shared>,
@@ -26,7 +29,10 @@ pub struct Updates {
 impl Updates {
     pub fn new(shared: Arc<Shared>, cache_dir: PathBuf, config_dir: PathBuf) -> Self {
         let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo checks versions");
-        let updater = Updater::new(REPOSITORY, current, UpdateChannel::Stable);
+        let mut updater = Updater::new(REPOSITORY, current, UpdateChannel::Stable);
+        if let Some(api) = API {
+            updater = updater.with_api_base(api);
+        }
         Self {
             shared,
             updater: updater.with_dirs(cache_dir, config_dir),
@@ -73,8 +79,8 @@ impl Updates {
         }
     }
 
-    /// Looks for a newer version and, when the settings say so, downloads it. A check the user
-    /// asked for also offers the version they skipped.
+    /// Looks for a newer version and, when the settings say so and DeezRust can install it,
+    /// downloads it. A check the user asked for also offers the version they skipped.
     pub async fn check(&self, channel: UpdateChannel, by_user: bool) -> BackendResult<()> {
         let Ok(_busy) = self.busy.try_lock() else {
             return Ok(());
@@ -119,7 +125,7 @@ impl Updates {
             version: info.version.to_string(),
             notes: info.notes.clone(),
         });
-        if self.settings().auto_install {
+        if self.settings().auto_install && self.updater.installation().updates_itself() {
             self.fetch(&info).await?;
         }
         Ok(())
@@ -164,7 +170,7 @@ impl Updates {
         }
     }
 
-    /// Starts the installer, which waits for the app to quit and starts it again.
+    /// Installs the version downloaded: the app quits, and starts again by itself.
     pub fn install(&self) -> BackendResult<()> {
         self.updater.apply().map_err(|e| self.phrase(&e))?;
         // Not twice.
@@ -209,6 +215,11 @@ impl Updates {
         tracing::debug!("update: {e}");
         BackendError::new(match e {
             UpdateError::Http(_) => self.shared.i18n().t("updates.unreachable").to_owned(),
+            UpdateError::Replace(e) => {
+                let i18n = self.shared.i18n();
+                i18n.tf("updates.not_replaced", &[("error", &e.to_string())])
+            }
+            UpdateError::Relaunch(_) => self.shared.i18n().t("updates.not_started").to_owned(),
             e => e.to_string(),
         })
     }
@@ -223,9 +234,10 @@ fn is_ready(info: &UpdateInfo) -> UpdateStatus {
 
 #[cfg(test)]
 impl Updates {
-    /// The same, against another GitHub.
+    /// The same, against another GitHub, as on Windows.
     pub fn with_api(mut self, url: &str) -> Self {
-        self.updater = self.updater.with_api_base(url);
+        let updater = self.updater.with_api_base(url);
+        self.updater = updater.with_installation(dz_updater::Installation::Setup);
         self
     }
 

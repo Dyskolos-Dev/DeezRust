@@ -310,6 +310,15 @@ impl App {
             _ => None,
         }
     }
+
+    /// Opens the page of the version on offer, for who installs it by hand.
+    pub fn open_release(&self) -> Message {
+        let releases = format!("{}/releases", crate::ui::brand::REPO_URL);
+        Message::OpenUrl(match self.update_offer() {
+            Some((version, _)) => format!("{releases}/tag/v{version}"),
+            None => releases,
+        })
+    }
 }
 
 /// Brings a window to the front where asking for the focus is not enough.

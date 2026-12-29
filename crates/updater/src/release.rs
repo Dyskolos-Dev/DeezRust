@@ -1,5 +1,6 @@
 //! GitHub release payloads and the per-channel selection of the newest one.
 use crate::error::{Result, UpdateError};
+use crate::install::Installation;
 use dz_core::settings::UpdateChannel;
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,8 @@ pub struct UpdateInfo {
     /// RFC 3339 timestamp as given by GitHub.
     pub published_at: Option<String>,
     pub prerelease: bool,
+    /// What installs it: the Windows installer or the AppImage. When the user does that, one of
+    /// the files they can choose from.
     pub installer: Asset,
     /// `SHA256SUMS`, required to download.
     pub checksums: Option<Asset>,
@@ -73,22 +76,15 @@ pub fn parse_version(tag: &str) -> Result<Version> {
     Version::parse(raw).map_err(|_| UpdateError::Version(tag.to_string()))
 }
 
-/// The Windows installer asset: `DeezRust-Setup-<version>-x64.exe`.
-fn find_installer(assets: &[GithubAsset]) -> Option<&GithubAsset> {
-    assets.iter().find(|a| {
-        let n = a.name.to_ascii_lowercase();
-        n.starts_with("deezrust-setup-") && n.ends_with(".exe")
-    })
-}
-
 /// Pick the newest release strictly newer than `current` for `channel`.
 ///
-/// Skipped: drafts, tags that are not semver, releases without an installer asset, and, on
+/// Skipped: drafts, tags that are not semver, releases without a file for `installation`, and, on
 /// [`UpdateChannel::Stable`], GitHub pre-releases and versions carrying a semver pre-release tag.
 pub fn select_release(
     releases: &[GithubRelease],
     current: &Version,
     channel: UpdateChannel,
+    installation: &Installation,
 ) -> Option<UpdateInfo> {
     releases
         .iter()
@@ -102,7 +98,7 @@ pub fn select_release(
             if version <= *current {
                 return None;
             }
-            let installer = find_installer(&r.assets)?;
+            let installer = installation.asset(&r.assets)?;
             Some(UpdateInfo {
                 version,
                 tag: r.tag_name.clone(),
@@ -153,6 +149,10 @@ mod tests {
         Version::parse(s).unwrap()
     }
 
+    fn select(rs: &[GithubRelease], current: &Version, ch: UpdateChannel) -> Option<UpdateInfo> {
+        select_release(rs, current, ch, &Installation::Setup)
+    }
+
     #[test]
     fn parses_tags_with_and_without_v() {
         assert_eq!(parse_version("v1.2.3").unwrap(), v("1.2.3"));
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn stable_skips_prereleases_drafts_and_releases_without_installer() {
-        let info = select_release(&releases(), &v("0.1.0"), UpdateChannel::Stable).unwrap();
+        let info = select(&releases(), &v("0.1.0"), UpdateChannel::Stable).unwrap();
         assert_eq!(info.version, v("0.2.0"));
         assert_eq!(info.notes, "## Stable notes");
         assert_eq!(info.published_at.as_deref(), Some("2026-02-01T10:00:00Z"));
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn beta_includes_prereleases_but_not_drafts() {
-        let info = select_release(&releases(), &v("0.1.0"), UpdateChannel::Beta).unwrap();
+        let info = select(&releases(), &v("0.1.0"), UpdateChannel::Beta).unwrap();
         assert_eq!(info.version, v("0.3.0-beta.1"));
         assert!(info.prerelease);
         assert_eq!(info.notes, "## Beta notes");
@@ -186,9 +186,9 @@ mod tests {
 
     #[test]
     fn nothing_offered_when_current_is_newest() {
-        assert!(select_release(&releases(), &v("0.2.0"), UpdateChannel::Stable).is_none());
-        assert!(select_release(&releases(), &v("0.3.0-beta.1"), UpdateChannel::Beta).is_none());
-        assert!(select_release(&releases(), &v("9.0.0"), UpdateChannel::Beta).is_none());
+        assert!(select(&releases(), &v("0.2.0"), UpdateChannel::Stable).is_none());
+        assert!(select(&releases(), &v("0.3.0-beta.1"), UpdateChannel::Beta).is_none());
+        assert!(select(&releases(), &v("9.0.0"), UpdateChannel::Beta).is_none());
     }
 
     #[test]
@@ -207,7 +207,7 @@ mod tests {
                 size: 1,
             }],
         });
-        let info = select_release(&rs, &v("0.3.0-beta.1"), UpdateChannel::Stable).unwrap();
+        let info = select(&rs, &v("0.3.0-beta.1"), UpdateChannel::Stable).unwrap();
         assert_eq!(info.version, v("0.3.0"));
         assert_eq!(info.notes, "");
         assert!(info.checksums.is_none());
@@ -220,12 +220,72 @@ mod tests {
               {"name":"DeezRust-Setup-1.0.0-rc.1-x64.exe","browser_download_url":"https://x/r.exe"}]}]"#,
         )
         .unwrap();
-        assert!(select_release(&rs, &v("0.1.0"), UpdateChannel::Stable).is_none());
-        assert!(select_release(&rs, &v("0.1.0"), UpdateChannel::Beta).is_some());
+        assert!(select(&rs, &v("0.1.0"), UpdateChannel::Stable).is_none());
+        assert!(select(&rs, &v("0.1.0"), UpdateChannel::Beta).is_some());
     }
 
     #[test]
     fn empty_list() {
-        assert!(select_release(&[], &v("0.1.0"), UpdateChannel::Beta).is_none());
+        assert!(select(&[], &v("0.1.0"), UpdateChannel::Beta).is_none());
+    }
+
+    /// A release with these files.
+    fn release(version: &str, names: &[&str]) -> GithubRelease {
+        let asset = |name: &&str| GithubAsset {
+            name: (*name).into(),
+            browser_download_url: format!("https://x/{name}"),
+            size: 1,
+        };
+        GithubRelease {
+            tag_name: format!("v{version}"),
+            name: None,
+            body: None,
+            draft: false,
+            prerelease: false,
+            published_at: None,
+            assets: names.iter().map(asset).collect(),
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn each_installation_is_offered_what_it_can_use() {
+        let all = [
+            "DeezRust-1.2.0-linux-x86_64.tar.gz",
+            "DeezRust-1.2.0-x64-portable.zip",
+            "DeezRust-1.2.0-x86_64.AppImage",
+            "DeezRust-Setup-1.2.0-x64.exe",
+            "SHA256SUMS",
+            "deezrust_1.2.0_amd64.deb",
+        ];
+        // The next one came out for Windows only, the one after for Linux only.
+        let rs = [
+            release("1.2.0", &all),
+            release("1.3.0", &["DeezRust-Setup-1.3.0-x64.exe", "SHA256SUMS"]),
+            release("1.4.0", &["deezrust_1.4.0_amd64.deb", "SHA256SUMS"]),
+        ];
+        let image = || "/home/me/DeezRust.AppImage".into();
+        let offered = |rs: &[GithubRelease], installation| {
+            let info = select_release(rs, &v("1.1.1"), UpdateChannel::Stable, &installation);
+            info.map(|i| (i.version.to_string(), i.installer.name))
+        };
+        let (setup, appimage) = (all[3].to_owned(), all[2].to_owned());
+        assert_eq!(
+            offered(&rs[..1], Installation::Setup),
+            Some(("1.2.0".into(), setup))
+        );
+        assert_eq!(offered(&rs, Installation::Setup).unwrap().0, "1.3.0");
+        assert_eq!(
+            offered(&rs, Installation::AppImage(image())),
+            Some(("1.2.0".into(), appimage))
+        );
+        for by_hand in [
+            Installation::ReadOnlyAppImage(image()),
+            Installation::Package,
+        ] {
+            assert_eq!(offered(&rs[..2], by_hand.clone()).unwrap().0, "1.2.0");
+            assert_eq!(offered(&rs, by_hand.clone()).unwrap().0, "1.4.0");
+            assert_eq!(offered(&rs[1..2], by_hand), None);
+        }
     }
 }

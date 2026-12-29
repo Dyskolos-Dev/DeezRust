@@ -4,17 +4,21 @@ on:
     tags: ["v*.*.*"]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      prerelease: ${{ steps.ver.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Resolve version from the tag
         id: ver
@@ -30,6 +34,13 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           "prerelease=$pre" >> $env:GITHUB_OUTPUT
 
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -53,10 +64,8 @@ jobs:
           }
           "ISCC=$($iscc.FullName)" >> $env:GITHUB_ENV
 
-      - name: Build installer, portable zip and checksums
+      - name: Build installer and portable zip
         shell: pwsh
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           & $env:ISCC "/DAppVersion=$env:VERSION" "/DSourceExe=..\..\target\release\deezrust.exe" "/DOutputDir=..\..\dist" packaging\windows\deezrust.iss
@@ -68,31 +77,65 @@ jobs:
           Copy-Item README.md $stage
           Compress-Archive -Path "$stage" -DestinationPath "dist\DeezRust-$env:VERSION-x64-portable.zip"
           Remove-Item -Recurse -Force dist\stage
-
-          # `sha256sum` format, LF line ends, no BOM: what dz-updater parses.
-          $lines = Get-ChildItem dist -File | Where-Object Name -ne 'SHA256SUMS' | Sort-Object Name | ForEach-Object {
-            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
-          }
-          [System.IO.File]::WriteAllText("$PWD\dist\SHA256SUMS", (($lines -join "`n") + "`n"))
-          Get-Content dist\SHA256SUMS
           if (-not (Test-Path "dist\DeezRust-Setup-$env:VERSION-x64.exe")) { throw "installer missing" }
 
-      - name: Create the GitHub release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          PRERELEASE: ${{ steps.ver.outputs.prerelease }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Ubuntu 22.04, whatever the runner has: what is built there also runs on newer systems.
+      - name: Build the AppImage, the .deb and the tar.gz
         run: |
-          $ghArgs = @(
-            'release', 'create', "${{ github.ref_name }}",
-            "dist/DeezRust-Setup-$env:VERSION-x64.exe",
-            "dist/DeezRust-$env:VERSION-x64-portable.zip",
-            "dist/SHA256SUMS",
-            '--title', "DeezRust $env:VERSION",
-            '--generate-notes',
-            '--verify-tag'
+          docker build -t deezrust-linux - < packaging/linux/Dockerfile
+          docker run --rm -v "$PWD:/src" deezrust-linux packaging/linux/build.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/*
+          if-no-files-found: error
+
+  # Only once both are built: a release has everything from the start, or does not exist.
+  publish:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      # The names and the format that dz-updater looks for, in every version already installed.
+      - name: Check the files and make their checksums
+        working-directory: dist
+        run: |
+          files=(
+            "DeezRust-$VERSION-linux-x86_64.tar.gz"
+            "DeezRust-$VERSION-x64-portable.zip"
+            "DeezRust-$VERSION-x86_64.AppImage"
+            "DeezRust-Setup-$VERSION-x64.exe"
+            "deezrust_${VERSION}_amd64.deb"
           )
-          if ($env:PRERELEASE -eq 'true') { $ghArgs += '--prerelease' }
-          gh @ghArgs
-          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          sha256sum -- "${files[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          # Nothing more, nothing less.
+          test "$(find . -type f | wc -l)" -eq $((${#files[@]} + 1))
+
+      - name: Create the GitHub release
+        run: |
+          args=(--title "DeezRust $VERSION" --generate-notes --verify-tag)
+          if [ "$PRERELEASE" = true ]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* "${args[@]}"

@@ -10,6 +10,7 @@ use crate::ui::widgets::cover::art;
 use crate::ui::widgets::icons::Icon;
 use dz_core::settings::{Language, UpdateChannel};
 use dz_core::AudioQuality;
+use dz_updater::Installation;
 use iced::widget::{column, container, pick_list, row, text, vertical_slider};
 use iced::{Alignment, Color, Length};
 use std::fmt;
@@ -447,7 +448,17 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             secondary(pal, glyph, label, message)
         }
     };
+    let by_itself = app.installation.updates_itself();
+    let auto_install = match &app.installation {
+        Installation::Setup => "settings.updates.auto_install_desc",
+        Installation::AppImage(_) => "settings.updates.auto_install_appimage",
+        Installation::ReadOnlyAppImage(_) => "settings.updates.read_only_appimage",
+        Installation::Package => "settings.updates.by_hand",
+    };
     let next = match &app.update_status {
+        UpdateStatus::Available { .. } if !by_itself => {
+            Some((Icon::ExternalLink, "updates.open_page", app.open_release()))
+        }
         UpdateStatus::Available { .. } => {
             Some((Icon::Download, "updates.download", Message::DownloadUpdate))
         }
@@ -514,9 +525,9 @@ pub fn updates<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             toggle_row(
                 cx,
                 cx.t("settings.updates.auto_install"),
-                Some(cx.t("settings.updates.auto_install_desc")),
-                u.auto_install,
-                Some(|v| s(SettingsMsg::AutoInstall(v))),
+                Some(cx.t(auto_install)),
+                u.auto_install && by_itself,
+                by_itself.then_some(|v| s(SettingsMsg::AutoInstall(v))),
             ),
             setting_row(
                 cx,

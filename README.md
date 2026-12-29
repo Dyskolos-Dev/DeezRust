@@ -1,6 +1,6 @@
 # DeezRust
 
-Client Deezer de bureau, moderne, écrit entièrement en Rust (Windows d'abord).
+Client Deezer de bureau pour Windows et Linux, moderne, écrit entièrement en Rust.
 
 > **Projet non officiel, sans lien avec Deezer.** DeezRust utilise l'API privée de l'app web avec
 > votre propre compte. Cela va à l'encontre des conditions d'utilisation de Deezer : votre compte
@@ -20,24 +20,78 @@ Client Deezer de bureau, moderne, écrit entièrement en Rust (Windows d'abord).
   [la configuration](#discord)).
 - **Windows** : touches multimédias, zone de notification, raccourcis globaux, mini-lecteur,
   notifications de changement de titre, lancement au démarrage.
-- **Mises à jour** : vérifiées au démarrage puis toutes les 6 heures, installées quand vous
-  quittez l'application. Tout se règle dans *Réglages › Mises à jour*.
+- **Linux** (X11 et Wayland) : contrôles du lecteur dans votre bureau (MPRIS) et touches
+  multimédias, zone de notification quand le bureau en a une, mini-lecteur, notifications,
+  lancement à l'ouverture de la session. Les raccourcis globaux n'existent que sous X11.
+- **Mises à jour** : vérifiées au démarrage puis toutes les 6 heures. Sous Windows et avec
+  l'AppImage, elles s'installent quand vous quittez l'application ; avec le `.deb` ou le `.tar.gz`,
+  DeezRust vous prévient et ouvre la page de téléchargement. Tout se règle dans
+  *Réglages › Mises à jour*.
 
 L'interface existe en français et en anglais, en thème clair ou sombre.
 
 ## Installation
 
-Depuis la page [Releases](https://github.com/Dyskolos-Dev/DeezRust/releases), prenez au choix :
+Tout est sur la page [Releases](https://github.com/Dyskolos-Dev/DeezRust/releases).
+`SHA256SUMS` permet de vérifier les fichiers.
+
+### Windows
+
+Au choix :
 
 - `DeezRust-Setup-<version>-x64.exe` : l'installateur. Il s'installe pour votre compte Windows
   seulement, sans droits d'administrateur ;
 - `DeezRust-<version>-x64-portable.zip` : la version portable, à décompresser où vous voulez.
 
-`SHA256SUMS` permet de vérifier les fichiers.
+### Linux
 
-Au premier lancement, choisissez **Se connecter avec Deezer**, ou collez votre ARL (le cookie `arl`
-de deezer.com). L'ARL donne accès à votre compte : ne le partagez avec personne. DeezRust
-l'enregistre chiffré, lisible uniquement par votre compte Windows.
+Pour un PC 64 bits (x86_64) avec une distribution de 2022 ou plus récente (glibc 2.35 : Ubuntu
+22.04, Debian 12, Fedora 36…). Au choix :
+
+| Fichier | Pour qui | Mises à jour |
+|---|---|---|
+| `DeezRust-<version>-x86_64.AppImage` | Toutes les distributions, sans rien installer | Automatiques |
+| `deezrust_<version>_amd64.deb` | Ubuntu, Debian, Linux Mint et leurs dérivées | Annoncées, à installer vous-même |
+| `DeezRust-<version>-linux-x86_64.tar.gz` | Ceux qui préfèrent tout placer à la main | Annoncées, à installer vous-même |
+
+**AppImage** : rangez le fichier dans un dossier à vous, rendez-le exécutable (clic droit ›
+Propriétés, ou la commande ci-dessous), puis ouvrez-le.
+
+```sh
+chmod +x DeezRust-*-x86_64.AppImage
+./DeezRust-*-x86_64.AppImage
+```
+
+- FUSE 2 n'est pas nécessaire. Si votre système ne peut pas monter l'image, ajoutez
+  `--appimage-extract-and-run` juste après le nom du fichier.
+- Une mise à jour remplace le fichier sans changer son nom : vous pouvez l'appeler
+  `DeezRust.AppImage`. Il doit rester dans un dossier où vous pouvez écrire ; sinon, DeezRust
+  annonce seulement les nouvelles versions.
+
+**.deb** : ouvrez-le avec votre logithèque, ou :
+
+```sh
+sudo apt install ./deezrust_*_amd64.deb
+```
+
+**tar.gz** : lancez `bin/deezrust` depuis le dossier décompressé, ou copiez `bin` et `share` dans
+`~/.local` pour avoir DeezRust dans le menu des applications.
+
+La fenêtre **Se connecter avec Deezer** utilise WebKitGTK 4.1. Le `.deb` l'installe avec lui ;
+ailleurs, prenez-le dans votre distribution (`libwebkit2gtk-4.1-0` sous Debian et Ubuntu,
+`webkit2gtk4.1` sous Fedora, `webkit2gtk-4.1` sous Arch). Sans lui, tout le reste marche : collez
+votre ARL.
+
+### Premier lancement
+
+Choisissez **Se connecter avec Deezer**, ou collez votre ARL (le cookie `arl` de deezer.com). L'ARL
+donne accès à votre compte : ne le partagez avec personne.
+
+- **Sous Windows**, DeezRust l'enregistre chiffré, lisible uniquement par votre compte Windows.
+- **Sous Linux**, il est chiffré avec une clé gardée dans votre trousseau (GNOME, KWallet, ou tout
+  autre qui offre le « Secret Service »). La clé des téléchargements est protégée de la même façon.
+  Sans trousseau, ces fichiers ne sont pas chiffrés : seul votre compte peut les ouvrir, et ils
+  rejoignent le trousseau dès qu'il y en a un.
 
 ### Téléchargements
 
@@ -48,7 +102,8 @@ effacer.
 
 ### Raccourcis globaux
 
-À activer dans *Réglages › Système*. Ils fonctionnent depuis n'importe quelle application.
+À activer dans *Réglages › Système*. Ils fonctionnent depuis n'importe quelle application (sous
+Linux, avec X11 seulement : Wayland réserve le clavier à la fenêtre active).
 
 | Raccourci | Action |
 |---|---|
@@ -58,10 +113,19 @@ effacer.
 
 ## Compiler
 
-Il faut [Rust](https://rustup.rs) stable et, sous Windows, les outils de compilation C++ de Visual
-Studio.
+Il faut [Rust](https://rustup.rs) stable et :
+
+- sous Windows, les outils de compilation C++ de Visual Studio ;
+- sous Linux, un compilateur C et les bibliothèques de développement d'ALSA. La fenêtre de
+  connexion, un programme à part, demande aussi GTK 3 et WebKitGTK 4.1. Sous Debian et Ubuntu :
+
+  ```sh
+  sudo apt install build-essential pkg-config libasound2-dev libdbus-1-dev \
+    libgtk-3-dev libwebkit2gtk-4.1-dev
+  ```
 
 ```sh
+cargo build -p dz-login --release   # Linux seulement : la fenêtre de connexion
 cargo run -p deezrust --release
 ```
 
@@ -97,7 +161,8 @@ Pour utiliser une autre application, créez-la sur <https://discord.com/develope
    git tag v0.2.0 && git push origin v0.2.0
    ```
 
-GitHub Actions compile alors l'application, crée l'installateur et publie la release. Un tag avec un
+GitHub Actions compile alors l'application pour Windows et Linux, crée l'installateur et les paquets,
+et publie la release une fois que tout est prêt. Un tag avec un
 suffixe (`v0.2.0-beta.1`) donne une préversion, proposée seulement sur le canal Bêta. Les détails
 sont dans [`packaging/README.md`](packaging/README.md).
 
@@ -109,8 +174,9 @@ sont dans [`packaging/README.md`](packaging/README.md).
 | `crates/deezer` (`dz-deezer`) | Client API Deezer (auth ARL, catalogue, bibliothèque, flux, paroles, déchiffrement) |
 | `crates/player` (`dz-player`) | Moteur audio : décodage, sortie, file, gapless, crossfade, égaliseur, normalisation |
 | `crates/offline` (`dz-offline`) | Téléchargements et bibliothèque hors ligne (cache chiffré) |
-| `crates/desktop` (`dz-desktop`) | Discord RPC, contrôles média Windows, zone de notification, raccourcis globaux |
+| `crates/desktop` (`dz-desktop`) | Discord RPC, contrôles média, zone de notification, raccourcis globaux |
 | `crates/updater` (`dz-updater`) | Mises à jour automatiques depuis les releases GitHub |
+| `crates/login` (`deezrust-login`) | Fenêtre de connexion sous Linux (WebKitGTK) |
 | `crates/app` (`deezrust`) | Application (UI iced) |
 
 ---

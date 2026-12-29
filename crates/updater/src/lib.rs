@@ -1,5 +1,9 @@
 //! dz-updater: automatic updates that follow the GitHub releases.
 //!
+//! How a new version is installed depends on this copy ([`Installation`]): on Windows its installer
+//! runs silently, on Linux the new AppImage takes the place of the running one. The other ways to
+//! install DeezRust on Linux only get to know that there is a new version.
+//!
 //! ```no_run
 //! # async fn demo() -> dz_updater::Result<()> {
 //! use dz_updater::{Updater, UpdateStatus};
@@ -7,7 +11,7 @@
 //! let updater = Updater::new("Dyskolos-Dev/DeezRust", current, Default::default());
 //! if let Some(info) = updater.check().await? {
 //!     updater.download(&info, |p| println!("{} %", p.percent())).await?;
-//!     updater.apply()?; // launches the installer, then asks the app to exit
+//!     updater.apply()?; // installs it, then asks the app to exit
 //! }
 //! # Ok(()) }
 //! ```
@@ -19,12 +23,14 @@
 
 mod checksum;
 mod error;
+mod install;
 mod release;
 mod skip;
 mod updater;
 
 pub use checksum::{parse_sha256sums, sha256_file, verify_file};
 pub use error::{Result, UpdateError};
+pub use install::Installation;
 pub use release::{
     parse_version, select_release, Asset, GithubAsset, GithubRelease, UpdateInfo, CHECKSUMS_ASSET,
 };

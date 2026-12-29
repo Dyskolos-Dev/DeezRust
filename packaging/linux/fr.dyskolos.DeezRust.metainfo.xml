@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- build.sh fills in @VERSION@ and @DATE@. -->
+<component type="desktop-application">
+  <id>fr.dyskolos.DeezRust</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>DeezRust</name>
+  <summary>Listen to your music on Deezer</summary>
+  <summary xml:lang="fr">Écoutez votre musique sur Deezer</summary>
+  <description>
+    <p>A modern desktop client for Deezer, written entirely in Rust: Flow and mixes, search, library, podcasts, synced lyrics, gapless playback, equalizer and offline listening.</p>
+    <p xml:lang="fr">Un client de bureau moderne pour Deezer, écrit entièrement en Rust : Flow et mixes, recherche, bibliothèque, podcasts, paroles synchronisées, enchaînement sans blanc, égaliseur et écoute hors connexion.</p>
+    <p>DeezRust is an unofficial project, not affiliated with Deezer. It needs a Deezer account.</p>
+    <p xml:lang="fr">DeezRust est un projet non officiel, sans lien avec Deezer. Il faut un compte Deezer.</p>
+  </description>
+  <developer id="fr.dyskolos">
+    <name>Dyskolos_</name>
+  </developer>
+  <launchable type="desktop-id">deezrust.desktop</launchable>
+  <icon type="stock">deezrust</icon>
+  <url type="homepage">https://github.com/Dyskolos-Dev/DeezRust</url>
+  <url type="bugtracker">https://github.com/Dyskolos-Dev/DeezRust/issues</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Player</category>
+  </categories>
+  <provides>
+    <binary>deezrust</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@">
+      <url>https://github.com/Dyskolos-Dev/DeezRust/releases/tag/v@VERSION@</url>
+    </release>
+  </releases>
+</component>

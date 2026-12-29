@@ -194,6 +194,7 @@ fn updater(server: &Server, current: &str, channel: UpdateChannel) -> Fixture {
         channel,
     )
     .with_api_base(server.base.clone())
+    .with_installation(Installation::Setup)
     .with_dirs(dir.path().join("cache"), dir.path().join("config"));
     Fixture {
         updater: u,
@@ -245,6 +246,7 @@ async fn etag_is_sent_back_and_survives_restarts() {
         UpdateChannel::Stable,
     )
     .with_api_base(server.base.clone())
+    .with_installation(Installation::Setup)
     .with_dirs(f.updater.cache_dir.clone(), f.updater.config_dir.clone());
     assert!(again.check().await.unwrap().is_some());
     assert_eq!(server.requests()[2].header("if-none-match"), Some("\"v1\""));
@@ -459,4 +461,66 @@ fn percent_math() {
     assert_eq!(p(300, Some(200)), 100);
     assert_eq!(p(10, None), 0);
     assert_eq!(p(10, Some(0)), 0);
+}
+
+const APPIMAGE_NAME: &str = "DeezRust-0.2.0-x86_64.AppImage";
+
+/// A release for Linux, whose AppImage is `image`.
+#[cfg(target_arch = "x86_64")]
+fn linux_github(image: &'static [u8]) -> Server {
+    start(move |req, base| match req.path.as_str() {
+        "/dl/SHA256SUMS" => Resp::new(200, format!("{}  {APPIMAGE_NAME}\n", sha(image))),
+        "/dl/image" => Resp::new(200, image),
+        _ => Resp::new(
+            200,
+            format!(
+                r#"[{{"tag_name":"v0.2.0","body":"notes","assets":[
+                  {{"name":"{APPIMAGE_NAME}","browser_download_url":"{base}/dl/image"}},
+                  {{"name":"SHA256SUMS","browser_download_url":"{base}/dl/SHA256SUMS"}}]}}]"#
+            ),
+        ),
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[tokio::test]
+async fn an_appimage_is_replaced_on_exit_under_the_name_it_has() {
+    let server = linux_github(b"the new image");
+    let mut f = updater(&server, "0.1.0", UpdateChannel::Stable);
+    let file = f._dir.path().join("My DeezRust.AppImage");
+    std::fs::write(&file, "the old image").unwrap();
+    f.updater = f
+        .updater
+        .with_installation(Installation::AppImage(file.clone()));
+    f.updater
+        .run_cycle(&Updates::default())
+        .await
+        .unwrap()
+        .unwrap();
+    // Not before the user quits.
+    assert_eq!(std::fs::read(&file).unwrap(), b"the old image");
+    assert!(f.updater.run_exit_hook().unwrap());
+    assert_eq!(std::fs::read(&file).unwrap(), b"the new image");
+    assert!(!f.updater.run_exit_hook().unwrap());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[tokio::test]
+async fn an_installation_updated_by_hand_downloads_nothing() {
+    let server = linux_github(b"the new image");
+    for by_hand in [
+        Installation::Package,
+        Installation::ReadOnlyAppImage("/opt/DeezRust.AppImage".into()),
+    ] {
+        let mut f = updater(&server, "0.1.0", UpdateChannel::Stable);
+        f.updater = f.updater.with_installation(by_hand);
+        let cycle = f.updater.run_cycle(&Updates::default()).await;
+        let info = cycle.unwrap().unwrap();
+        assert_eq!(f.updater.status(), UpdateStatus::Available(info.clone()));
+        let refused = f.updater.download(&info, |_| {}).await;
+        assert!(matches!(refused, Err(UpdateError::ByHand)));
+        // Still on offer.
+        assert_eq!(f.updater.status(), UpdateStatus::Available(info));
+    }
+    assert_eq!(server.count("/dl/"), 0);
 }

@@ -2995,3 +2995,54 @@ async fn the_stats_page_and_its_settings_render() {
         screens.draw(&app, &format!("{look}-dialog-clear-stats"));
     }
 }
+
+#[tokio::test]
+async fn the_update_prompt_says_what_this_installation_can_do() {
+    use dz_updater::Installation;
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    let shown = |app: &App, text: &str| simulate(app).find(text.to_owned()).is_ok();
+    let (version, notes) = ("0.2.0".to_owned(), String::new());
+    let available = UpdateStatus::Available { version, notes };
+    let image = || "/home/me/DeezRust.AppImage".into();
+    let page = "https://github.com/Dyskolos-Dev/DeezRust/releases/tag/v0.2.0";
+    for (installation, says) in [
+        (Installation::Setup, "installs it when you quit DeezRust."),
+        (Installation::AppImage(image()), "replaces the AppImage"),
+        (Installation::ReadOnlyAppImage(image()), "Not here:"),
+        (Installation::Package, "Not for this package:"),
+    ] {
+        let by_itself = installation.updates_itself();
+        app.installation = installation;
+        send(
+            &mut app,
+            Message::Backend(BackendEvent::Update(available.clone())),
+        )
+        .await;
+        // The banner, over any page.
+        send(&mut app, Message::Navigate(Route::Home)).await;
+        assert_eq!(shown(&app, "Download"), by_itself);
+        assert_eq!(shown(&app, "Open the download page"), !by_itself);
+        if !by_itself {
+            let mut ui = simulate(&app);
+            ui.click("Open the download page").unwrap();
+            let sent: Vec<_> = ui.into_messages().collect();
+            assert!(matches!(&sent[..], [Message::OpenUrl(url)] if url == page));
+        }
+        // The settings.
+        send(&mut app, Message::Navigate(Route::Settings)).await;
+        send(&mut app, Message::SettingsSection(SettingsSection::Updates)).await;
+        let i18n = app.i18n;
+        let key = match &app.installation {
+            Installation::Setup => "settings.updates.auto_install_desc",
+            Installation::AppImage(_) => "settings.updates.auto_install_appimage",
+            Installation::ReadOnlyAppImage(_) => "settings.updates.read_only_appimage",
+            Installation::Package => "settings.updates.by_hand",
+        };
+        assert!(i18n.t(key).contains(says));
+        assert!(shown(&app, i18n.t(key)), "{key}");
+    }
+}

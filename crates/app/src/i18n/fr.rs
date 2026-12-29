@@ -171,6 +171,7 @@ pub const STRINGS: &[(&str, &str)] = &[
         "error.offline_locked",
         "La bibliothèque hors ligne est protégée par votre trousseau de clés, verrouillé ou indisponible. Déverrouillez-le, puis réessayez.",
     ),
+    ("error.open_url", "Impossible d'ouvrir {url}"),
     (
         "error.playback",
         "Impossible de lire «\u{a0}{title}\u{a0}»\u{a0}: {error}",
@@ -624,11 +625,23 @@ pub const STRINGS: &[(&str, &str)] = &[
         "settings.updates.auto_install_desc",
         "Télécharge la mise à jour et l'installe quand vous quittez DeezRust.",
     ),
+    (
+        "settings.updates.auto_install_appimage",
+        "Télécharge la mise à jour et remplace le fichier AppImage quand vous quittez DeezRust.",
+    ),
     ("settings.updates.beta", "Bêta"),
+    (
+        "settings.updates.by_hand",
+        "Pas avec ce paquet\u{a0}: DeezRust vous annonce les nouvelles versions, et vous les installez depuis leur page.",
+    ),
     ("settings.updates.channel", "Canal"),
     (
         "settings.updates.channel_desc",
         "La bêta reçoit les nouveautés plus tôt, parfois instables.",
+    ),
+    (
+        "settings.updates.read_only_appimage",
+        "Pas ici\u{a0}: DeezRust ne peut pas écrire dans le dossier de son AppImage. Déplacez le fichier dans un dossier à vous, ou installez les nouvelles versions depuis leur page.",
     ),
     ("settings.updates.stable", "Stable"),
     ("settings.updates.title", "Mises à jour"),
@@ -762,7 +775,16 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("updates.failed", "La vérification a échoué\u{a0}: {error}"),
     ("updates.install", "Installer et redémarrer"),
     ("updates.later", "Plus tard"),
+    (
+        "updates.not_replaced",
+        "La nouvelle version n'a pas pu remplacer celle-ci, qui reste en place\u{a0}: {error}",
+    ),
+    (
+        "updates.not_started",
+        "La nouvelle version est installée\u{a0}: quittez DeezRust, puis rouvrez-le.",
+    ),
     ("updates.notes", "Notes de version"),
+    ("updates.open_page", "Ouvrir la page de téléchargement"),
     (
         "updates.ready",
         "La version {version} est prête à installer.",

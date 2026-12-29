@@ -506,6 +506,8 @@ pub struct App {
     /// The offline library is moving to another folder.
     pub moving_library: bool,
     pub update_status: UpdateStatus,
+    /// How a new version gets installed here.
+    pub installation: dz_updater::Installation,
     /// The version whose banner the user closed.
     pub update_dismissed: Option<String>,
     /// The user asked for the download of the update: show how it goes.
@@ -627,6 +629,7 @@ impl App {
             downloads: Downloads::default(),
             moving_library: false,
             update_status: UpdateStatus::Idle,
+            installation: dz_updater::Installation::detect(),
             update_dismissed: None,
             update_wanted: false,
             devices: Loadable::Loading,
