@@ -292,7 +292,31 @@ pub mod layout {
     pub const ROW_COMPACT: f32 = 38.0;
 }
 
+#[cfg(windows)]
 pub const FONT: Font = Font::with_name("Segoe UI");
+#[cfg(not(windows))]
+pub const FONT: Font = Font::with_name("Inter");
+
+/// The files of [`FONT`], in every weight below; Windows has its own.
+#[cfg(windows)]
+pub const FONTS: &[&[u8]] = &[];
+#[cfg(not(windows))]
+pub const FONTS: &[&[u8]] = &[
+    include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+    include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+    include_bytes!("../../assets/fonts/Inter-Bold.ttf"),
+    include_bytes!("../../assets/fonts/Inter-Black.ttf"),
+];
+
+/// What iced draws with: the text's font and the icons'.
+pub fn settings() -> iced::Settings {
+    let fonts = FONTS.iter().chain([&lucide_icons::LUCIDE_FONT_BYTES]);
+    iced::Settings {
+        fonts: fonts.map(|font| (*font).into()).collect(),
+        default_font: FONT,
+        ..iced::Settings::default()
+    }
+}
 
 pub const SEMIBOLD: Font = Font {
     weight: Weight::Semibold,
@@ -320,6 +344,31 @@ mod tests {
         assert!(parse_hex("#12345").is_none());
         assert!(parse_hex("zzzzzz").is_none());
         assert_eq!(to_hex(DEFAULT_ACCENT), "#FF4F1F");
+    }
+
+    /// A weight without a file of its own would be drawn as its nearest neighbour.
+    #[cfg(not(windows))]
+    #[test]
+    fn every_weight_has_its_font() {
+        use iced::advanced::graphics::text::cosmic_text::{fontdb, Weight as W};
+        let mut db = fontdb::Database::new();
+        for font in FONTS {
+            db.load_font_data(font.to_vec());
+        }
+        let faces = db.faces().map(|f| (f.families[0].0.clone(), f.weight));
+        let mut faces: Vec<_> = faces.collect();
+        faces.sort_by_key(|(_, weight)| *weight);
+        let inter = |weight| ("Inter".to_owned(), weight);
+        let wanted = [W::NORMAL, W::SEMIBOLD, W::BOLD, W::BLACK].map(inter);
+        assert_eq!(faces, wanted);
+        let used = [FONT, SEMIBOLD, BOLD, BLACK].map(|f| f.weight);
+        let weights = [
+            Weight::Normal,
+            Weight::Semibold,
+            Weight::Bold,
+            Weight::Black,
+        ];
+        assert_eq!(used, weights);
     }
 
     #[test]

@@ -6,7 +6,8 @@
 //! - [`i18n`]: French and English strings.
 //! - [`stats`]: the listening statistics, kept on this computer only.
 //! - [`app`]: state, messages, update and the iced entry point.
-//! - [`login_window`]: Deezer's login page in a WebView, in a process of its own.
+//! - [`login_window`]: Deezer's login page in a WebView, in a process of its own (on Linux, the
+//!   `deezrust-login` executable of crates/login).
 //! - [`desktop`]: Discord, tray, media keys, shortcuts, notifications, starting with Windows.
 //! - [`instance`]: a second start shows the window of the first.
 //!
@@ -27,6 +28,8 @@ mod pages;
 mod route;
 mod stats;
 mod ui;
+#[cfg(not(windows))]
+mod wayland;
 
 use backend::deezer::DeezerBackend;
 use backend::mock::MockBackend;
@@ -38,6 +41,9 @@ const MOCK: &str = "--mock";
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(windows))]
+    log_to_stderr();
+    #[cfg(windows)]
     if args.first().map(String::as_str) == Some(login_window::FLAG) {
         let title = args.get(1).map_or("Deezer", String::as_str);
         return login_window::run(title).map_err(|e| anyhow::anyhow!("{e}"));
@@ -57,4 +63,29 @@ fn main() -> anyhow::Result<()> {
     let minimized = settings.system.start_minimized || started_minimized(&args);
     app::run(backend, settings, instance, minimized)?;
     Ok(())
+}
+
+/// What happens to DeezRust itself, for the terminal or the session's journal; `DEEZRUST_LOG` is
+/// its level (`debug`…). Libraries stay silent: theirs could tell what goes over the network.
+#[cfg(not(windows))]
+fn log_to_stderr() {
+    use tracing_subscriber::filter::{LevelFilter, Targets};
+    use tracing_subscriber::prelude::*;
+    let wanted = std::env::var("DEEZRUST_LOG").ok();
+    let level = wanted
+        .and_then(|level| level.parse().ok())
+        .unwrap_or(LevelFilter::INFO);
+    let ours = [
+        "deezrust",
+        "dz_core",
+        "dz_deezer",
+        "dz_desktop",
+        "dz_offline",
+        "dz_player",
+        "dz_updater",
+    ];
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
+        .with(Targets::new().with_targets(ours.map(|target| (target, level))))
+        .init();
 }

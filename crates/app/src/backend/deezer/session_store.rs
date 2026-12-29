@@ -1,12 +1,19 @@
 //! The saved session: the ARL and the account it opens, protected on disk.
 //!
 //! On Windows the file is wrapped with DPAPI: only the same Windows user on the same machine can
-//! read it. Elsewhere it holds the plain session with owner-only permissions.
+//! read it. Elsewhere the keyring of the session seals it ([`Vault`]); without a keyring it holds
+//! the plain session with owner-only permissions, until there is one.
+//!
+//! With a keyring, reading and writing may wait for the user to unlock it
+//! ([`SessionStore::can_wait`]): not from the UI thread, nor from an async task.
 use dz_core::User;
 use dz_deezer::SessionState;
+#[cfg(not(windows))]
+use dz_offline::Vault;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSession {
@@ -23,13 +30,45 @@ fn if_readable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<User>, D
     Ok(serde_json::from_value(user).unwrap_or_default())
 }
 
+/// The saved session is there, but the keyring that protects it is locked or absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutOfReach;
+
+/// The right to write the file, until the next [`SessionStore::turn`] or
+/// [`SessionStore::clear`]: a save that waited for the keyring must not undo a logout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn(u64);
+
+/// Why the content of the file cannot be had.
+enum Unreadable {
+    /// It may be another time.
+    #[cfg_attr(windows, allow(dead_code, reason = "DPAPI is always there"))]
+    ForNow(String),
+    Damaged(String),
+}
+
 pub struct SessionStore {
     path: PathBuf,
+    #[cfg(not(windows))]
+    vault: Vault,
+    /// Held while the file changes.
+    turn: Mutex<Turn>,
 }
 
 impl SessionStore {
+    /// On Linux the session is only protected [`with_vault`](Self::with_vault).
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            #[cfg(not(windows))]
+            vault: Vault::none(),
+            turn: Mutex::new(Turn(0)),
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn with_vault(self, vault: Vault) -> Self {
+        Self { vault, ..self }
     }
 
     /// The file of the installed app.
@@ -37,43 +76,158 @@ impl SessionStore {
         dz_core::paths::config_dir().join("deezer-session.bin")
     }
 
+    /// Reading and writing may wait for a keyring.
+    pub fn can_wait(&self) -> bool {
+        #[cfg(windows)]
+        return false;
+        #[cfg(not(windows))]
+        self.vault.can_wait()
+    }
+
     /// The saved session; `None` when there is none or it cannot be read (another Windows
-    /// user's file, a damaged one…): logging in again replaces it.
+    /// user's file, a damaged one…): logging in again replaces it. Never asks for a password.
     pub fn load(&self) -> Option<SavedSession> {
+        self.open(false).unwrap_or_default()
+    }
+
+    /// The same, where the user may be asked to unlock their keyring if `ask`; the session may
+    /// then come another time.
+    pub fn open(&self, ask: bool) -> Result<Option<SavedSession>, OutOfReach> {
+        let turn = *self.changing();
         let file = match std::fs::read(&self.path) {
             Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => {
                 tracing::warn!("cannot read the saved session: {e}");
-                return None;
+                return Ok(None);
             }
         };
-        let session = platform::unprotect(&file)
-            .and_then(|json| serde_json::from_slice(&json).map_err(io::Error::other));
+        let session = self.unprotect(&file, ask).and_then(|json| {
+            serde_json::from_slice(&json).map_err(|e| Unreadable::Damaged(e.to_string()))
+        });
         match session {
-            Ok(session) => Some(session),
-            Err(e) => {
+            Ok(session) => {
+                self.protect_better(turn, &file);
+                Ok(Some(session))
+            }
+            Err(Unreadable::ForNow(e)) => {
+                tracing::warn!("the saved session is out of reach: {e}");
+                Err(OutOfReach)
+            }
+            Err(Unreadable::Damaged(e)) => {
                 tracing::warn!("the saved session is unusable: {e}");
-                None
+                Ok(None)
             }
         }
     }
 
+    #[cfg(test)]
     pub fn save(&self, session: &SavedSession) -> io::Result<()> {
+        self.save_in(self.turn(), session, false)
+    }
+
+    /// Announces a save, which replaces any that did not end yet.
+    pub fn turn(&self) -> Turn {
+        let mut turn = self.changing();
+        turn.0 += 1;
+        *turn
+    }
+
+    /// Saves `session` unless the `turn` is over. `ask`: the user just logged in, and may be asked
+    /// to unlock their keyring.
+    pub fn save_in(&self, turn: Turn, session: &SavedSession, ask: bool) -> io::Result<()> {
         let json = serde_json::to_vec(session).map_err(io::Error::other)?;
-        let file = platform::protect(&json)?;
+        let file = self.protect(&json, ask)?;
+        self.write(turn, &file)
+    }
+
+    fn write(&self, turn: Turn, file: &[u8]) -> io::Result<()> {
+        let current = self.changing();
+        if *current != turn {
+            return Ok(());
+        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = self.path.with_extension("tmp");
-        write_private(&tmp, &file)?;
+        write_private(&tmp, file)?;
         std::fs::rename(&tmp, &self.path)
     }
 
+    /// Never waits for the keyring.
     pub fn clear(&self) -> io::Result<()> {
+        let mut turn = self.changing();
+        turn.0 += 1;
         match std::fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
+        }
+    }
+
+    fn changing(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(windows)]
+impl SessionStore {
+    fn protect(&self, json: &[u8], _ask: bool) -> io::Result<Vec<u8>> {
+        platform::protect(json)
+    }
+
+    fn unprotect(&self, file: &[u8], _ask: bool) -> Result<Vec<u8>, Unreadable> {
+        platform::unprotect(file).map_err(|e| Unreadable::Damaged(e.to_string()))
+    }
+
+    /// DPAPI is always there.
+    fn protect_better(&self, _turn: Turn, _file: &[u8]) {}
+}
+
+/// What the session is sealed for in the [`Vault`].
+#[cfg(not(windows))]
+const PURPOSE: &str = "session";
+
+#[cfg(not(windows))]
+impl SessionStore {
+    fn protect(&self, json: &[u8], ask: bool) -> io::Result<Vec<u8>> {
+        if ask {
+            self.vault.ask_again();
+        }
+        Ok(self.vault.seal(PURPOSE, json, ask).unwrap_or_else(|e| {
+            tracing::warn!("the session stays in a file only this account can read: {e}");
+            json.to_vec()
+        }))
+    }
+
+    fn unprotect(&self, file: &[u8], ask: bool) -> Result<Vec<u8>, Unreadable> {
+        if !Vault::is_sealed(file) {
+            return Ok(file.to_vec());
+        }
+        self.vault.open(PURPOSE, file, ask).map_err(|e| {
+            if e.is_temporary() {
+                Unreadable::ForNow(e.to_string())
+            } else {
+                Unreadable::Damaged(e.to_string())
+            }
+        })
+    }
+
+    /// A session saved while there was no keyring goes to the one there is now. It is not worth
+    /// a prompt: there will be other starts.
+    fn protect_better(&self, turn: Turn, file: &[u8]) {
+        if Vault::is_sealed(file) || !self.vault.can_wait() {
+            return;
+        }
+        let sealed = match self.vault.seal(PURPOSE, file, false) {
+            Ok(sealed) => sealed,
+            Err(e) => {
+                tracing::warn!("the session stays in a file only this account can read: {e}");
+                return;
+            }
+        };
+        match self.write(turn, &sealed) {
+            Ok(()) => tracing::info!("the session is now protected by the keyring"),
+            Err(e) => tracing::warn!("the session stays in its plain file: {e}"),
         }
     }
 }
@@ -162,19 +316,6 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
-mod platform {
-    use std::io;
-
-    pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(data.to_vec())
-    }
-
-    pub fn unprotect(file: &[u8]) -> io::Result<Vec<u8>> {
-        Ok(file.to_vec())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +359,38 @@ mod tests {
         assert_eq!(store.load().unwrap().state.arl, "fedcba");
         store.clear().unwrap();
         assert_eq!(store.load(), None);
+    }
+
+    #[test]
+    fn a_save_that_comes_after_the_logout_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("session"));
+        let slow = store.turn();
+        store.clear().unwrap();
+        store.save_in(slow, &saved("old"), true).unwrap();
+        assert_eq!(store.load(), None);
+        // Nor does it replace a newer one.
+        let slow = store.turn();
+        store.save(&saved("new")).unwrap();
+        store.save_in(slow, &saved("old"), true).unwrap();
+        assert_eq!(store.load(), Some(saved("new")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_without_a_keyring_is_for_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session");
+        let store = SessionStore::new(path.clone());
+        store.save(&saved("abc")).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // Sealed by a keyring that is not there: it waits for it.
+        let sealed = b"DZV1 and thirty more bytes at least, for the key and the nonce";
+        std::fs::write(&path, sealed).unwrap();
+        assert_eq!(store.open(true), Err(OutOfReach));
+        assert_eq!(std::fs::read(&path).unwrap(), sealed);
     }
 
     #[test]

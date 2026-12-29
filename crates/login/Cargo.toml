@@ -1,0 +1,18 @@
+[package]
+name = "dz-login"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The login window on Linux, beside the `deezrust` executable. It is the only part of DeezRust that
+# needs GTK and WebKitGTK 4.1: without them, only this window is missing.
+[[bin]]
+name = "deezrust-login"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wry = "0.58"
+tao = "0.38"
+# Same version as wry's.
+gtk = "0.19"
+image = { version = "0.25", default-features = false, features = ["png"] }

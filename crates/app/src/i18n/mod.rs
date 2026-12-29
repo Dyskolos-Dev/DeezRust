@@ -2,7 +2,8 @@
 //!
 //! Every string the UI shows goes through [`I18n::t`] (or [`I18n::tf`] with `{name}`
 //! placeholders). Keys are dotted, e.g. `nav.home`. A missing key shows the key itself, and a
-//! test checks that every key used in the sources exists in both tables.
+//! test checks that every key used in the sources exists in both tables. What only holds on
+//! Windows has another wording for Linux, in the `LINUX` table of each language.
 mod en;
 mod fr;
 
@@ -34,12 +35,22 @@ impl Lang {
         }
     }
 
+    fn strings(self, windows: bool) -> HashMap<&'static str, &'static str> {
+        let (strings, linux) = match self {
+            Lang::Fr => (fr::STRINGS, fr::LINUX),
+            Lang::En => (en::STRINGS, en::LINUX),
+        };
+        let linux = if windows { &[] } else { linux };
+        // The last one stays.
+        strings.iter().chain(linux).copied().collect()
+    }
+
     fn table(self) -> &'static HashMap<&'static str, &'static str> {
         static FR: OnceLock<HashMap<&str, &str>> = OnceLock::new();
         static EN: OnceLock<HashMap<&str, &str>> = OnceLock::new();
         match self {
-            Lang::Fr => FR.get_or_init(|| fr::STRINGS.iter().copied().collect()),
-            Lang::En => EN.get_or_init(|| en::STRINGS.iter().copied().collect()),
+            Lang::Fr => FR.get_or_init(|| self.strings(cfg!(windows))),
+            Lang::En => EN.get_or_init(|| self.strings(cfg!(windows))),
         }
     }
 }
@@ -107,6 +118,40 @@ mod tests {
         assert!(only_en.is_empty(), "missing in fr.rs: {only_en:?}");
         assert_eq!(fr.len(), fr::STRINGS.len(), "duplicate key in fr.rs");
         assert_eq!(en.len(), en::STRINGS.len(), "duplicate key in en.rs");
+    }
+
+    /// Whatever the system the tests run on.
+    #[test]
+    fn nothing_says_windows_on_linux() {
+        // Of settings that are only shown on Windows.
+        let hidden = [
+            "settings.audio.exclusive_desc",
+            "settings.title_bar_desc",
+            "settings.title_bar_unavailable",
+        ];
+        for lang in [Lang::Fr, Lang::En] {
+            for (key, text) in lang.strings(false) {
+                let windows = ["Windows", "WASAPI", ".exe"]
+                    .iter()
+                    .any(|w| text.contains(w));
+                assert_eq!(windows, hidden.contains(&key), "{key}: {text}");
+            }
+        }
+        let strings = Lang::Fr.strings(true);
+        let start = strings["settings.system.start_with_windows"];
+        assert_eq!(start, "Lancer au démarrage de Windows");
+    }
+
+    #[test]
+    fn the_wording_for_linux_replaces_strings_that_exist() {
+        let (fr_all, en_all) = (Lang::Fr.strings(true), Lang::En.strings(true));
+        assert_eq!(keys(fr::LINUX), keys(en::LINUX));
+        assert_eq!(keys(fr::LINUX).len(), fr::LINUX.len(), "duplicate key");
+        for (linux, all) in [(fr::LINUX, fr_all), (en::LINUX, en_all)] {
+            for (key, text) in linux {
+                assert_eq!(placeholders(text), placeholders(all[key]), "{key}");
+            }
+        }
     }
 
     #[test]

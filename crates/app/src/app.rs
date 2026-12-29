@@ -70,8 +70,7 @@ pub fn run(
     .theme(App::theme)
     .subscription(App::subscription)
     .scale_factor(App::scale_factor)
-    .font(lucide_icons::LUCIDE_FONT_BYTES)
-    .default_font(theme::FONT)
+    .settings(theme::settings())
     .run()
 }
 
@@ -313,6 +312,8 @@ pub enum Message {
     WindowClosed(window::Id),
     /// The native handle of the main window.
     WindowHandle(isize),
+    /// The size of the main window, about to be closed to hide it.
+    MainSize(Size),
     /// From the tray, the media keys, a shortcut, or DeezRust started again.
     Desktop(DesktopEvent),
     SystemTheme(Mode),
@@ -457,6 +458,10 @@ pub struct App {
     pub main_window: Option<window::Id>,
     /// The main window is hidden: only the tray shows DeezRust.
     pub main_hidden: bool,
+    /// Windows cannot be hidden here (Wayland): the main one is closed, and opened again.
+    pub hides_by_closing: bool,
+    /// The size the main window had when it was closed to hide it.
+    pub main_size: Option<Size>,
     pub mini_window: Option<window::Id>,
     pub session: Session,
     /// The saved session is being tried.
@@ -588,6 +593,8 @@ impl App {
             minimized: false,
             main_window: None,
             main_hidden: false,
+            hides_by_closing: false,
+            main_size: None,
             mini_window: None,
             session: Session::Restoring,
             restoring: true,
@@ -650,11 +657,15 @@ impl App {
         app.main_hidden = minimized && app.closes_to_tray();
         app.minimized = minimized && !app.main_hidden;
         app.quiet_start = minimized;
-        let (main, open) = window::open(window::Settings {
-            visible: !app.main_hidden,
-            ..app.with_icon(main_window_settings())
-        });
-        app.main_window = Some(main);
+        #[cfg(not(windows))]
+        {
+            app.hides_by_closing = crate::wayland::in_use();
+        }
+        let open = if app.main_hidden && app.hides_by_closing {
+            Task::none()
+        } else {
+            app.open_main()
+        };
         let restore = Task::perform(app.backend.restore_session(), Message::SessionRestored);
         let apply = Task::perform(
             app.backend.apply_settings(app.settings.clone()),
@@ -666,14 +677,7 @@ impl App {
         let system_theme = iced::system::theme().map(Message::SystemTheme);
         (
             app,
-            Task::batch([
-                open.map(Message::WindowOpened),
-                desktop,
-                restore,
-                apply,
-                devices,
-                system_theme,
-            ]),
+            Task::batch([open, desktop, restore, apply, devices, system_theme]),
         )
     }
 
@@ -853,6 +857,16 @@ impl App {
     }
 }
 
+/// On Linux, the name the desktop matches the windows with `deezrust.desktop` by: the application
+/// id on Wayland, `WM_CLASS` on X11.
+fn platform_settings() -> window::settings::PlatformSpecific {
+    window::settings::PlatformSpecific {
+        #[cfg(target_os = "linux")]
+        application_id: "deezrust".to_owned(),
+        ..Default::default()
+    }
+}
+
 pub fn main_window_settings() -> window::Settings {
     window::Settings {
         size: Size::new(1320.0, 840.0),
@@ -860,6 +874,7 @@ pub fn main_window_settings() -> window::Settings {
         // [`Message::CloseRequested`] decides.
         exit_on_close_request: false,
         icon: brand::window_icon(AppIcon::Signature),
+        platform_specific: platform_settings(),
         ..window::Settings::default()
     }
 }
@@ -870,6 +885,7 @@ pub fn mini_window_settings() -> window::Settings {
         resizable: false,
         decorations: false,
         level: window::Level::AlwaysOnTop,
+        platform_specific: platform_settings(),
         icon: brand::window_icon(AppIcon::Signature),
         position: window::Position::SpecificWith(|window, monitor| {
             iced::Point::new(

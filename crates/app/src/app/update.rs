@@ -44,6 +44,10 @@ impl App {
                 self.style_title_bar();
                 Task::none()
             }
+            Message::MainSize(size) => {
+                self.main_size = Some(size);
+                Task::none()
+            }
             Message::Desktop(event) => self.on_desktop(event),
             Message::SystemTheme(mode) => {
                 self.system_dark = !matches!(mode, Mode::Light);
@@ -886,10 +890,7 @@ impl App {
             None => {
                 let (mini, open) = window::open(self.with_icon(mini_window_settings()));
                 self.mini_window = Some(mini);
-                let minimize = match self.main_window {
-                    Some(main) => window::minimize(main, true),
-                    None => Task::none(),
-                };
+                let minimize = self.minimize_main();
                 Task::batch([open.map(Message::WindowOpened), minimize])
             }
         }

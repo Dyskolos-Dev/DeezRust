@@ -29,6 +29,18 @@ impl App {
         self.settings.system.close_to_tray && self.tray
     }
 
+    /// Opens the main window, hidden if it must be.
+    pub(super) fn open_main(&mut self) -> Task<Message> {
+        let settings = self.with_icon(main_window_settings());
+        let (main, open) = window::open(window::Settings {
+            visible: !self.main_hidden,
+            size: self.main_size.unwrap_or(settings.size),
+            ..settings
+        });
+        self.main_window = Some(main);
+        open.map(Message::WindowOpened)
+    }
+
     pub(super) fn main_opened(&mut self, id: window::Id) -> Task<Message> {
         let minimize = std::mem::take(&mut self.minimized);
         Task::batch([
@@ -54,13 +66,26 @@ impl App {
         }
         self.main_hidden = true;
         self.save_now();
+        if self.hides_by_closing {
+            // No longer the main one, or its end would quit.
+            self.main_window = None;
+            let size = window::size(id).map(Message::MainSize);
+            return size.chain(window::close(id));
+        }
         window::set_mode(id, window::Mode::Hidden)
     }
 
     /// Brings the main window back, from wherever it is.
     pub(super) fn show_main(&mut self) -> Task<Message> {
         let Some(main) = self.main_window else {
-            return Task::none();
+            if !std::mem::take(&mut self.main_hidden) {
+                return Task::none();
+            }
+            let open = self.open_main();
+            return match self.main_window {
+                Some(main) => open.chain(raise(main, false)),
+                None => open,
+            };
         };
         let show = if std::mem::take(&mut self.main_hidden) {
             window::set_mode(main, window::Mode::Windowed)
@@ -69,6 +94,25 @@ impl App {
         };
         show.chain(window::minimize(main, false))
             .chain(window::gain_focus(main))
+            .chain(raise(main, true))
+    }
+
+    /// Takes the main window out of the way of the mini-player.
+    pub(super) fn minimize_main(&self) -> Task<Message> {
+        let Some(main) = self.main_window else {
+            return Task::none();
+        };
+        #[cfg(windows)]
+        return window::minimize(main, true);
+        // On Wayland nothing could bring it back.
+        #[cfg(not(windows))]
+        window::run(main, |w| crate::wayland::is_wayland(w)).then(move |wayland| {
+            if wayland {
+                Task::none()
+            } else {
+                window::minimize(main, true)
+            }
+        })
     }
 
     pub(super) fn quit(&mut self) -> Task<Message> {
@@ -101,6 +145,14 @@ impl App {
             DesktopEvent::VolumeUp => self.change_volume(VOLUME_STEP),
             DesktopEvent::VolumeDown => self.change_volume(-VOLUME_STEP),
             DesktopEvent::ShowWindow => self.show_main(),
+            DesktopEvent::TrayAvailable(there) => {
+                self.tray = there;
+                if self.main_hidden && !there {
+                    // Nothing else could bring it back.
+                    return self.show_main();
+                }
+                Task::none()
+            }
             DesktopEvent::Quit => self.quit(),
             _ => Task::none(),
         }
@@ -258,6 +310,38 @@ impl App {
             _ => None,
         }
     }
+}
+
+/// Brings a window to the front where asking for the focus is not enough.
+#[cfg(windows)]
+fn raise(_id: window::Id, _or_ask: bool) -> Task<Message> {
+    Task::none()
+}
+
+/// On Wayland: with what the launcher gave the start that asks for it, or (`or_ask`) as a window
+/// that wants attention.
+#[cfg(not(windows))]
+fn raise(id: window::Id, or_ask: bool) -> Task<Message> {
+    let token = crate::instance::take_token();
+    let raised = window::run(id, move |w| {
+        if !crate::wayland::is_wayland(w) {
+            return true;
+        }
+        let Some(token) = token else {
+            return !or_ask;
+        };
+        let activated = crate::wayland::activate(w, token);
+        activated
+            .map_err(|e| tracing::warn!("the window does not come to the front: {e}"))
+            .is_ok()
+    });
+    raised.then(move |raised| {
+        if raised {
+            Task::none()
+        } else {
+            window::request_user_attention(id, Some(window::UserAttention::Informational))
+        }
+    })
 }
 
 /// The window for Windows' media controls.

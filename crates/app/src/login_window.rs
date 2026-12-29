@@ -12,16 +12,15 @@
 //!
 //! The browsing session is private (InPrivate): nothing of it stays on disk, so logging out of
 //! DeezRust really logs out.
+//!
+//! That is on Windows. On Linux the window is an executable of its own, `deezrust-login`
+//! (crates/login), so that DeezRust does not need GTK nor WebKitGTK; it speaks the same way.
 
 /// Command-line flag of the window's process; the window title follows.
+#[cfg(windows)]
 pub const FLAG: &str = "--login-window";
 /// What precedes the cookie's value on each line the window writes.
 pub const ARL_PREFIX: &str = "arl ";
-
-#[cfg(not(windows))]
-pub fn run(_title: &str) -> Result<(), Box<dyn std::error::Error>> {
-    Err("the login window only exists on Windows".into())
-}
 
 /// Shows the window until the user or the app closes it.
 #[cfg(windows)]
@@ -113,6 +112,7 @@ fn window_icon() -> Option<tao::window::Icon> {
 }
 
 /// Where WebView2 keeps its files while the window is open.
+#[cfg(windows)]
 pub fn data_dir() -> std::path::PathBuf {
     dz_core::paths::cache_dir().join("login-webview")
 }

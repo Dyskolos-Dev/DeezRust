@@ -11,7 +11,7 @@ use crate::ui::brand;
 use dz_core::settings::{AppIcon, System};
 use dz_core::{Id, Settings};
 use dz_desktop::discord::DiscordPresence;
-use dz_desktop::hotkeys::{Bindings, Hotkeys, RegisterFailure};
+use dz_desktop::hotkeys::{self, Bindings, Hotkeys, RegisterFailure};
 use dz_desktop::media::{MediaConfig, MediaControls};
 use dz_desktop::notify::Notifier;
 use dz_desktop::titlebar::{self, Applied, TitleBar};
@@ -95,6 +95,10 @@ fn labels(i18n: I18n) -> TrayLabels {
 
 /// The shortcuts other applications already took, for the user.
 fn taken(i18n: I18n, failures: &[RegisterFailure]) -> Option<String> {
+    if hotkeys::unavailable().is_some() {
+        // None can work here, whoever has them: the settings say so.
+        return None;
+    }
     let keys: Vec<_> = failures.iter().map(|f| f.hotkey.to_string()).collect();
     (!keys.is_empty()).then(|| i18n.tf("error.hotkeys", &[("keys", &keys.join(", "))]))
 }
@@ -106,7 +110,7 @@ fn start_with_windows(i18n: I18n, on: bool) -> Option<String> {
 }
 
 impl Desktop {
-    /// Starts everything but the media controls, which wait for the main window. Also returns
+    /// Starts everything but the media controls of Windows, which wait for the main window. Also returns
     /// what the user will do there, and what to tell them now.
     pub fn new(
         settings: &Settings,
@@ -158,6 +162,10 @@ impl Desktop {
             events,
         };
         desktop.set_tray_icon(settings.appearance.app_icon);
+        // Those of Linux belong to no window.
+        if cfg!(not(windows)) {
+            desktop.set_media_keys(system.media_keys);
+        }
         (desktop, stream, problems)
     }
 
@@ -168,7 +176,7 @@ impl Desktop {
 
     /// There is an icon to bring the window back with.
     pub fn has_tray(&self) -> bool {
-        cfg!(windows) && self.tray.is_some()
+        self.tray.as_ref().is_some_and(Tray::is_available)
     }
 
     /// The main window is up.
@@ -180,7 +188,7 @@ impl Desktop {
     fn set_media_keys(&mut self, on: bool) {
         if !on {
             self.media = None;
-        } else if self.media.is_none() && self.hwnd.is_some() {
+        } else if self.media.is_none() && (self.hwnd.is_some() || cfg!(not(windows))) {
             let config = MediaConfig {
                 hwnd: self.hwnd,
                 ..MediaConfig::default()

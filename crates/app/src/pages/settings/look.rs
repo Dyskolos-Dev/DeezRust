@@ -49,13 +49,14 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     if a.dynamic_accent {
         look.push(dynamic_preview(app, cx));
     }
+    let mut window = vec![app_icon(app, cx)];
+    // Only Windows lets the app style it.
+    if cfg!(windows) {
+        window.insert(0, title_bar(app, cx));
+    }
     stack(vec![
         group(cx, cx.t("settings.appearance.look"), look),
-        group(
-            cx,
-            cx.t("settings.appearance.window"),
-            vec![title_bar(app, cx), app_icon(app, cx)],
-        ),
+        group(cx, cx.t("settings.appearance.window"), window),
         group(
             cx,
             cx.t("settings.appearance.layout"),

@@ -164,6 +164,14 @@ pub const STRINGS: &[(&str, &str)] = &[
         "La bibliothèque hors ligne a atteint sa limite de {limit} Go.",
     ),
     (
+        "error.offline_key_gone",
+        "Votre trousseau de clés n'a plus la clé de la bibliothèque hors ligne. Rétablissez ce trousseau, ou videz la bibliothèque hors ligne dans les réglages pour repartir de zéro.",
+    ),
+    (
+        "error.offline_locked",
+        "La bibliothèque hors ligne est protégée par votre trousseau de clés, verrouillé ou indisponible. Déverrouillez-le, puis réessayez.",
+    ),
+    (
         "error.playback",
         "Impossible de lire «\u{a0}{title}\u{a0}»\u{a0}: {error}",
     ),
@@ -174,6 +182,10 @@ pub const STRINGS: &[(&str, &str)] = &[
     (
         "error.session_expired",
         "Votre session Deezer a expiré. Reconnectez-vous.",
+    ),
+    (
+        "error.session_locked",
+        "Votre session est protégée par votre trousseau de clés, verrouillé ou indisponible. Déverrouillez-le et relancez DeezRust, ou reconnectez-vous.",
     ),
     (
         "error.session_not_saved",
@@ -253,13 +265,17 @@ pub const STRINGS: &[(&str, &str)] = &[
         "La fenêtre de connexion n'a pas pu s'ouvrir\u{a0}: {error}. Vous pouvez coller un ARL.",
     ),
     (
+        "login.window_missing",
+        "La fenêtre de connexion (deezrust-login) n'est pas installée. Vous pouvez coller un ARL.",
+    ),
+    (
         "login.window_open",
         "Connectez-vous dans la fenêtre Deezer…",
     ),
     ("login.window_title", "Connexion à Deezer"),
     (
-        "login.window_unsupported",
-        "La fenêtre de connexion n'existe que sur Windows. Collez un ARL.",
+        "login.window_webkit",
+        "La fenêtre de connexion a besoin de WebKitGTK 4.1, absent de ce système. Installez-le, ou collez un ARL.",
     ),
     ("login.with_deezer", "Se connecter avec Deezer"),
     (
@@ -556,6 +572,10 @@ pub const STRINGS: &[(&str, &str)] = &[
         "settings.system.global_hotkeys_desc",
         "Contrôle la lecture depuis n'importe quelle application.",
     ),
+    (
+        "settings.system.global_hotkeys_none",
+        "Indisponibles sous Wayland, qui réserve le clavier à la fenêtre active. Les touches multimédias fonctionnent.",
+    ),
     ("settings.system.keys", "Clavier"),
     ("settings.system.media_keys", "Touches multimédias"),
     (
@@ -757,4 +777,28 @@ pub const STRINGS: &[(&str, &str)] = &[
         "GitHub est injoignable. Vérifiez votre connexion Internet.",
     ),
     ("updates.up_to_date", "DeezRust est à jour."),
+];
+
+/// What reads differently on Linux: replaces the strings above there.
+pub const LINUX: &[(&str, &str)] = &[
+    (
+        "error.autostart",
+        "Le lancement à l'ouverture de votre session n'a pas pu être modifié\u{a0}: {error}",
+    ),
+    (
+        "settings.app_icon.note",
+        "Le menu des applications et les raccourcis gardent l'icône Signature.",
+    ),
+    (
+        "settings.app_icon_desc",
+        "Fenêtre et zone de notification, sur les bureaux qui les affichent.",
+    ),
+    (
+        "settings.system.notifications_desc",
+        "Affiche une notification à chaque nouveau titre.",
+    ),
+    (
+        "settings.system.start_with_windows",
+        "Lancer à l'ouverture de votre session",
+    ),
 ];

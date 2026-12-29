@@ -30,6 +30,8 @@ fn backend_in(dir: tempfile::TempDir) -> Fixture {
         offline_key: path("key"),
         updates: path("updates"),
         config: path("config"),
+        #[cfg(not(windows))]
+        vault: dz_offline::Vault::none(),
     };
     let output = OutputKind::Null(NullOutput::default());
     let backend = DeezerBackend::build(settings, folders, output).unwrap();
@@ -89,11 +91,7 @@ fn album() -> Album {
 
 /// Leaves a library that holds [`album`] where [`backend_in`] looks for it.
 async fn download_album(dir: &Path) {
-    let library = Library::load(&LibraryConfig {
-        root: dir.join("offline"),
-        key_path: dir.join("key"),
-        max_size_mb: 0,
-    });
+    let library = Library::load(&LibraryConfig::new(dir.join("offline"), dir.join("key")));
     let config = dz_offline::ManagerConfig::default();
     let manager = DownloadManager::new(library.unwrap(), Arc::new(Silence), config).unwrap();
     manager

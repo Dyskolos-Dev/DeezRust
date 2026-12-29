@@ -37,14 +37,20 @@ pub struct LibraryConfig {
     pub key_path: PathBuf,
     /// Size limit in MB, 0 = unlimited.
     pub max_size_mb: u64,
+    /// The keyring that protects the encryption key.
+    #[cfg(not(windows))]
+    pub vault: crate::Vault,
 }
 
 impl LibraryConfig {
+    /// A library whose key is in a plain file (on Windows, DPAPI protects it all the same).
     pub fn new(root: impl Into<PathBuf>, key_path: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
             key_path: key_path.into(),
             max_size_mb: 0,
+            #[cfg(not(windows))]
+            vault: crate::Vault::none(),
         }
     }
 
@@ -57,6 +63,8 @@ impl LibraryConfig {
                 .unwrap_or_else(dz_core::paths::offline_dir),
             key_path: dz_core::paths::config_dir().join("offline.key"),
             max_size_mb: downloads.max_size_mb,
+            #[cfg(not(windows))]
+            vault: crate::Vault::system(),
         }
     }
 }
@@ -266,10 +274,19 @@ impl Library {
     /// not know and index entries whose file is gone. If the encryption key had to be regenerated
     /// (key file lost, or unreadable by this Windows user) the files sealed with the old key are
     /// unreadable and are dropped from the library.
+    ///
+    /// A key that is in a keyring is never regenerated while the library holds something: this
+    /// fails with `Error::Keyring` instead, and may wait for the user to unlock the keyring.
     pub fn load(config: &LibraryConfig) -> Result<Self> {
         make_dirs(&config.root)?;
-        let key = keystore::load_or_create(&config.key_path)?;
         let index = Index::open(&config.root.join(INDEX_FILE))?;
+        #[cfg(windows)]
+        let key = keystore::load_or_create(&config.key_path)?;
+        #[cfg(not(windows))]
+        let key = {
+            let in_use = !index.tracks()?.is_empty();
+            keystore::load_or_create(&config.key_path, &config.vault, in_use)?
+        };
         let state = State {
             root: config.root.clone(),
             index,
