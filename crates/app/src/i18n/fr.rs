@@ -757,10 +757,6 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("tray.show", "Afficher DeezRust"),
     ("updates.available", "La version {version} est disponible."),
     (
-        "updates.available_by_hand",
-        "La version {version} est disponible\u{a0}: téléchargez-la depuis sa page, puis installez-la.",
-    ),
-    (
         "updates.banner_available",
         "Mise à jour {version} disponible",
     ),

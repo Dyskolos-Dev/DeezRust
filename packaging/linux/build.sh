@@ -18,8 +18,9 @@ runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 id=$(cargo pkgid -p deezrust)
 version=${id##*[@#]}
 target=${CARGO_TARGET_DIR:-target}
-export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date +%s)}
 cargo build --release --locked -p deezrust -p dz-login
+# After it: some crates are built again when this changes.
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(date +%s)}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

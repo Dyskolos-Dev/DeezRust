@@ -405,14 +405,10 @@ pub(super) fn update_status(app: &App, cx: &Ctx<'_>) -> (String, Color) {
         UpdateStatus::Idle => (String::new(), pal.muted),
         UpdateStatus::Checking => (cx.t("updates.checking").to_owned(), pal.muted),
         UpdateStatus::UpToDate => (cx.t("updates.up_to_date").to_owned(), pal.success),
-        UpdateStatus::Available { version, .. } => {
-            let key = if app.installation.updates_itself() {
-                "updates.available"
-            } else {
-                "updates.available_by_hand"
-            };
-            (cx.i18n.tf(key, &[("version", version)]), pal.accent_text)
-        }
+        UpdateStatus::Available { version, .. } => (
+            cx.i18n.tf("updates.available", &[("version", version)]),
+            pal.accent_text,
+        ),
         UpdateStatus::Downloading { version, progress } => (
             cx.i18n.tf(
                 "updates.downloading",

@@ -63,7 +63,7 @@ chmod +x DeezRust-*-x86_64.AppImage
 ```
 
 - FUSE 2 n'est pas nécessaire. Si votre système ne peut pas monter l'image, ajoutez
-  `--appimage-extract-and-run` à la commande.
+  `--appimage-extract-and-run` juste après le nom du fichier.
 - Une mise à jour remplace le fichier sans changer son nom : vous pouvez l'appeler
   `DeezRust.AppImage`. Il doit rester dans un dossier où vous pouvez écrire ; sinon, DeezRust
   annonce seulement les nouvelles versions.
