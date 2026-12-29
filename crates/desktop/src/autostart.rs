@@ -1,6 +1,7 @@
 //! Start with Windows: a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 //! (per user, no admin rights) that launches this executable with [`MINIMIZED_ARG`], so the
-//! app comes up in the tray. On other platforms this does nothing.
+//! app comes up in the tray. On Linux, `deezrust.desktop` in `~/.config/autostart` does the same
+//! for the session. On other platforms this does nothing.
 
 use std::path::Path;
 
@@ -16,6 +17,8 @@ pub enum AutostartError {
     Exe(#[source] std::io::Error),
     #[error("registry error: {0}")]
     Registry(#[source] std::io::Error),
+    #[error("cannot write the autostart entry: {0}")]
+    Entry(#[source] std::io::Error),
 }
 
 /// The command stored in the registry: the quoted executable path, then `--minimized`.
@@ -38,7 +41,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), AutostartError> {
     imp::set_enabled(enabled)
 }
 
-/// Whether the Run entry exists.
+/// Whether the entry exists.
 pub fn is_enabled() -> bool {
     imp::is_enabled()
 }
@@ -78,7 +81,12 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as imp;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use super::AutostartError;
 

@@ -3,10 +3,10 @@
 //! | Module | What |
 //! |---|---|
 //! | [`discord`] | Discord Rich Presence ("Listening to…") on its own thread |
-//! | [`media`] | Windows System Media Transport Controls + media keys (souvlaki) |
-//! | [`tray`] | Notification-area icon with a transport menu |
-//! | [`hotkeys`] | Global keyboard shortcuts |
-//! | [`autostart`] | Start with Windows (`HKCU\...\Run`, with `--minimized`) |
+//! | [`media`] | System media controls and media keys: SMTC on Windows (souvlaki), MPRIS on Linux |
+//! | [`tray`] | Notification-area icon with a transport menu (StatusNotifierItem on Linux) |
+//! | [`hotkeys`] | Global keyboard shortcuts (Windows and X11) |
+//! | [`autostart`] | Start with the session (`HKCU\...\Run` or `~/.config/autostart`, with `--minimized`) |
 //! | [`notify`] | Optional toast on track change |
 //! | [`titlebar`] | The main window's title bar: theme colours or a Windows 11 material |
 //!
@@ -14,8 +14,9 @@
 //! SMTC overlay) arrives as a [`DesktopEvent`] on one `std::sync::mpsc` channel: build it with
 //! [`event_channel`] and give a clone of the [`EventSender`] to each service.
 //!
-//! The Windows-only pieces are behind `cfg(windows)`; on other platforms the same API exists with
-//! no-op implementations, so the crate (and the app) still builds.
+//! Each service has a Windows and a Linux implementation behind the same API; on other platforms
+//! it does nothing, so the crate (and the app) still builds. On Linux everything is D-Bus, from
+//! threads of their own: without a session bus, or when nobody answers, a service only logs.
 //!
 //! # Threading
 //! `tray` and `hotkeys` must be created and kept on the thread that runs the UI event loop
@@ -23,6 +24,8 @@
 //! [`discord::DiscordPresence`] and [`notify::Notifier`] own their threads and can be used from anywhere.
 
 pub mod autostart;
+#[cfg(target_os = "linux")]
+mod dbus;
 pub mod discord;
 pub mod hotkeys;
 pub mod media;
@@ -33,6 +36,10 @@ pub mod tray;
 use dz_core::Track;
 use std::sync::mpsc;
 use std::time::Duration;
+
+/// The name DeezRust goes by on a Linux desktop: `deezrust.desktop`, its icon in the theme, the
+/// MPRIS bus name, the tray item and the notifications.
+pub const DESKTOP_ID: &str = "deezrust";
 
 /// What is playing right now; the app pushes a fresh one on track change, play/pause and seek.
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +80,9 @@ pub enum DesktopEvent {
     ShowWindow,
     /// Quit the application (tray menu).
     Quit,
+    /// The tray icon can be seen from now on, or no longer (Linux: the panel started, the GNOME
+    /// extension was turned off...). A window hidden in a tray that went away must come back.
+    TrayAvailable(bool),
 }
 
 pub type EventSender = mpsc::Sender<DesktopEvent>;
