@@ -15,6 +15,7 @@ dz-player.workspace = true
 dz-offline.workspace = true
 dz-desktop.workspace = true
 dz-updater.workspace = true
+dz-remote.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 serde.workspace = true

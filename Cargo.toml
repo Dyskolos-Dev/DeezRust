@@ -16,6 +16,7 @@ dz-player = { path = "crates/player" }
 dz-offline = { path = "crates/offline" }
 dz-desktop = { path = "crates/desktop" }
 dz-updater = { path = "crates/updater" }
+dz-remote = { path = "crates/remote" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

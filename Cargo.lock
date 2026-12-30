@@ -1414,6 +1414,7 @@ dependencies = [
  "dz-desktop",
  "dz-offline",
  "dz-player",
+ "dz-remote",
  "dz-updater",
  "iced",
  "iced_test",
@@ -1751,6 +1752,16 @@ dependencies = [
  "serde",
  "symphonia",
  "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "dz-remote"
+version = "1.2.0"
+dependencies = [
+ "dz-core",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
 ]
 

@@ -1,0 +1,178 @@
+//! What the app and the server say to each other. The phone's own wire format is the server's.
+use dz_core::{Album, Artist, Id, Playlist, SearchResults, Track};
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::oneshot;
+
+/// The port used unless the user chose another one: always the same, so that a paired phone finds
+/// DeezRust again and a firewall rule keeps working.
+pub const DEFAULT_PORT: u16 = 47_800;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub port: u16,
+    /// Where the paired phones are kept (only a hash of their secrets).
+    pub devices_file: PathBuf,
+    /// This computer, as the phone shows it.
+    pub computer: String,
+    pub language: Language,
+}
+
+/// The web app's language: the one DeezRust is shown in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Language {
+    #[default]
+    French,
+    English,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("port {0} is already in use")]
+    PortTaken(u16),
+    #[error("this computer is on no local network")]
+    NoNetwork,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// An invitation for one phone: valid once, and not for long.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pairing {
+    /// What the QR code holds.
+    pub url: String,
+    pub expires_at: Instant,
+}
+
+/// A phone that was paired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    /// "iPhone", "Android · Chrome"…
+    pub name: String,
+    /// Unix seconds.
+    pub paired_at: u64,
+    pub last_seen: u64,
+    pub connected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+/// Everything the phone shows of the player. Cheap to clone; publishing the same again is free.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct State {
+    pub track: Option<Track>,
+    pub favourite: bool,
+    pub playing: bool,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    /// 0.0..=1.0
+    pub volume: f32,
+    pub muted: bool,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub queue: Arc<Vec<Track>>,
+    pub index: Option<usize>,
+    /// The accent the app shows now, as #RRGGBB.
+    pub accent: String,
+    /// An account is open: without one there is nothing to play.
+    pub signed_in: bool,
+    pub online: bool,
+}
+
+/// What a phone wants done. The app checks every value again (indexes, ids, ranges): the queue
+/// may have changed since the phone saw it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Play,
+    Pause,
+    TogglePause,
+    Next,
+    Previous,
+    /// Position in milliseconds.
+    Seek(u64),
+    /// 0.0..=1.0
+    SetVolume(f32),
+    SetMuted(bool),
+    SetShuffle(bool),
+    SetRepeat(Repeat),
+    /// Adds the track to the favourites, or takes it out.
+    SetFavourite(Id, bool),
+    /// Plays the entry `index` of the queue, if it still is `track`.
+    JumpTo {
+        index: usize,
+        track: Id,
+    },
+    RemoveFromQueue {
+        index: usize,
+        track: Id,
+    },
+    /// Something the phone was given in answer to a [`Query`].
+    Start(Source),
+    PlayNext(Id),
+    Enqueue(Id),
+}
+
+/// Something to listen to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Flow,
+    Favourites,
+    /// One track of the last search, alone.
+    Track(Id),
+    Album(Id),
+    Playlist(Id),
+    /// The top tracks of an artist.
+    Artist(Id),
+}
+
+/// What a phone asks to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Query {
+    Search(String),
+    /// The user's own playlists, albums and artists.
+    Library,
+    /// The tracks of an album, a playlist…
+    Tracks(Source),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    Search(SearchResults),
+    Library {
+        playlists: Vec<Playlist>,
+        albums: Vec<Album>,
+        artists: Vec<Artist>,
+    },
+    Tracks(Vec<Track>),
+    /// Already phrased for the user.
+    Failed(String),
+}
+
+#[derive(Debug)]
+pub enum Request {
+    Command(Command),
+    /// Dropping `reply` tells the phone that it failed.
+    Query {
+        query: Query,
+        reply: oneshot::Sender<Answer>,
+    },
+    /// The phones, after one was paired, came, left or was removed.
+    Devices(Vec<Device>),
+}
+
+/// An address of this computer that a phone may reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub ip: IpAddr,
+    /// The network interface: "Wi-Fi", "eth0"…
+    pub interface: String,
+}
