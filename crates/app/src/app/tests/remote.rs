@@ -692,7 +692,9 @@ async fn a_paired_phone_ends_the_dialog_and_can_be_removed() {
     let new = phone("new", "iPhone", true);
     ask(&mut app, Request::Devices(vec![old, new.clone()])).await;
     simulate(&app).find("iPhone is paired").expect("a success");
-    let tick = |secs| remote(RemoteMsg::Tick(Instant::now() + Duration::from_secs(secs)));
+    // Counted from the pairing, however slow this computer is.
+    let (_, since) = app.remote.invite.as_ref().unwrap().paired.clone().unwrap();
+    let tick = |secs| remote(RemoteMsg::Tick(since + Duration::from_secs(secs)));
     send(&mut app, tick(1)).await;
     assert!(app.dialog.is_some());
     send(&mut app, tick(4)).await;
