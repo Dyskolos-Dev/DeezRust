@@ -117,6 +117,11 @@ pub enum Command {
     },
     /// Something the phone was given in answer to a [`Query`].
     Start(Source),
+    /// Plays `source` from `track` on: a track the phone saw in its [`Query::Tracks`].
+    StartAt {
+        source: Source,
+        track: Id,
+    },
     PlayNext(Id),
     Enqueue(Id),
 }

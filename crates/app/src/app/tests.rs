@@ -5,6 +5,8 @@
 //! as a PNG there, to look at the UI without clicking through it; with
 //! `DEEZRUST_SNAPSHOTS_ONLY=dark-fr-home,settings` too, only the screens whose name holds one of
 //! these (a PNG takes a renderer of its own: the whole set takes long).
+mod remote;
+
 use super::*;
 use crate::backend::mock::MockBackend;
 use crate::backend::{episode_track, DownloadState, PlayerEvent};
@@ -446,6 +448,7 @@ async fn settings_round_trip() {
         SettingsMsg::MediaKeys(false),
         SettingsMsg::GlobalHotkeys(true),
         SettingsMsg::Notifications(true),
+        SettingsMsg::RemotePort(50_000),
         SettingsMsg::Language(Language::English),
     ];
     for change in changes {

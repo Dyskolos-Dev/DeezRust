@@ -336,13 +336,18 @@ impl DynamicAccent {
     /// The accent now, on `preset`, `chosen` standing in for grey covers and until a cover is
     /// known.
     pub fn color(&self, preset: &Preset, chosen: Color) -> Color {
-        let target = match self.shown {
-            Some(Some(color)) => fit(color, preset),
-            _ => chosen,
-        };
+        let target = self.target(preset, chosen);
         match self.fade {
             Some((from, start)) => blend(from, target, ease(self.progress(start))),
             None => target,
+        }
+    }
+
+    /// [`Self::color`] once the fade is over.
+    pub fn target(&self, preset: &Preset, chosen: Color) -> Color {
+        match self.shown {
+            Some(Some(color)) => fit(color, preset),
+            _ => chosen,
         }
     }
 

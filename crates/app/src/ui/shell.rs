@@ -1,5 +1,7 @@
 //! The main window: sidebar, main area with its top bar, side panel, player bar and toasts.
-use crate::app::{App, Ctx, Element, Message, Panel, Session, MAIN_SCROLL, SEARCH_INPUT};
+use crate::app::{
+    App, Ctx, Element, Message, Panel, RemoteMsg, Session, MAIN_SCROLL, SEARCH_INPUT,
+};
 use crate::backend::UpdateStatus;
 use crate::pages;
 use crate::route::Route;
@@ -17,7 +19,7 @@ use crate::ui::widgets::toast::toasts;
 use crate::ui::{now_playing, player_bar, widgets};
 use iced::widget::{
     button, column, container, opaque, row, rule, scrollable, space as gap, stack, text,
-    text_input, Column,
+    text_input, tooltip, Column,
 };
 use iced::{Alignment, Length, Padding};
 
@@ -231,6 +233,25 @@ fn round_nav<'a>(
     with_tip(cx, b, tip)
 }
 
+/// Pairs a phone; in the accent's colour while one is connected.
+fn phone_button<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let pal = cx.pal;
+    let on = app.remote.connected();
+    let b = button(container(icon(Icon::Smartphone, 18.0)).center(36))
+        .padding(0)
+        .style(move |theme, status| button::Style {
+            background: Some(iced::Background::Color(alpha(pal.bg, 0.72))),
+            ..style::icon(pal, on)(theme, status)
+        })
+        .on_press(Message::Remote(RemoteMsg::Open));
+    let tip =
+        container(text(cx.t("remote.title")).size(size::SMALL)).padding([space::XS, space::S]);
+    tooltip(b, tip, tooltip::Position::Bottom)
+        .gap(6)
+        .style(style::elevated(pal))
+        .into()
+}
+
 fn top_bar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let pal = cx.pal;
     let search = text_input(cx.t("search.placeholder"), &app.search.query)
@@ -313,6 +334,7 @@ fn top_bar<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         gap().width(space::S),
         search,
         gap().width(Length::Fill),
+        phone_button(app, cx),
         account,
     ]
     .spacing(space::S)

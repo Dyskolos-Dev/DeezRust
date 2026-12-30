@@ -40,7 +40,7 @@ pub struct Stats {
     pub recorder: Recorder,
     listening: Listening,
     /// Where the tracks playing now were started from.
-    source: &'static str,
+    pub source: &'static str,
     pub period: Period,
     pub report: Loadable<Report>,
 }
