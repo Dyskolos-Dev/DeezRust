@@ -509,6 +509,61 @@ async fn the_home_screen_gets_a_way_in_of_its_own() {
     Phone::pair(port, &code).await;
 }
 
+/// What a phone was told is on the disk already: DeezRust may be killed right after.
+#[tokio::test]
+async fn a_phone_and_its_icon_come_back_when_deezrust_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (code, port) = invite(&server);
+    let (phone, paired) = Phone::pair(port, &code).await;
+    drop((phone, server));
+    // The remote was turned off and on.
+    let (server, _requests) = start(dir.path()).await;
+    let (_, port) = invite(&server);
+    let mut phone = Phone::come_back(port, &paired).await;
+    let code = phone.code_for("home", &paired).await;
+    let (_icon, home) = Phone::pair(port, &code).await;
+
+    // The files as they are now, with the server still there: it had no time to close.
+    let left = tempfile::tempdir().unwrap();
+    for name in ["phones.json", "phones.bak"] {
+        std::fs::copy(dir.path().join(name), left.path().join(name)).unwrap();
+        let file = std::fs::read_to_string(left.path().join(name)).unwrap();
+        assert!(file.contains("homeHash"), "{name}");
+    }
+    let (server, _requests) = start(left.path()).await;
+    let (_, port) = invite(&server);
+    for way in [&paired, &home] {
+        Phone::come_back(port, way).await.hear_a("welcome").await;
+    }
+}
+
+/// The disk refused for a while: the phone is saved without having to come back.
+#[tokio::test]
+async fn the_server_saves_again_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = ["phones.json", "phones.bak"].map(|name| dir.path().join(name));
+    let (server, _requests) = start(dir.path()).await;
+    for file in &files {
+        let _ = std::fs::remove_file(file);
+        std::fs::create_dir(file).unwrap();
+        std::fs::write(file.join("in the way"), "").unwrap();
+    }
+    let (code, port) = invite(&server);
+    let (_phone, paired) = Phone::pair(port, &code).await;
+    for file in &files {
+        std::fs::remove_dir_all(file).unwrap();
+    }
+    let saved = async {
+        while !files.iter().all(|file| {
+            std::fs::read_to_string(file).is_ok_and(|text| text.contains(&paired.device))
+        }) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(SOON, saved).await.expect("never saved");
+}
+
 /// An icon of the home screen without a code, that asks to join: `half` is its half of the key.
 /// Returns what it now has in common with the server.
 async fn ask_to_join(port: u16, half: [u8; 32]) -> (Phone, [u8; 32]) {

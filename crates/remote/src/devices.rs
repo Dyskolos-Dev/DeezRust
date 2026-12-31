@@ -153,17 +153,20 @@ impl Devices {
         self.store().is_sealed()
     }
 
-    /// Reads the file again if it could not be. True when there is nothing more to read.
+    /// Reads the file again if it could not be, and saves again if that failed. True when there is
+    /// nothing more to do.
     pub fn recover(&self) -> bool {
         let mut store = self.store();
         let was_sealed = store.is_sealed();
         self.read_again(&mut store);
-        let sealed = store.is_sealed();
+        let read = was_sealed && !store.is_sealed();
+        let unsaved = store.is_unsaved();
         drop(store);
-        if was_sealed && !sealed {
+        if read || unsaved {
             self.save();
         }
-        !sealed
+        let store = self.store();
+        !store.is_sealed() && !store.is_unsaved()
     }
 
     fn read_again(&self, store: &mut Store) {
