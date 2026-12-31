@@ -554,7 +554,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("settings.phone.enabled", "Contrôler DeezRust depuis un téléphone"),
     ("settings.phone.enabled_desc", "Le téléphone affiche une télécommande dans son navigateur, sans rien installer."),
     ("settings.phone.firewall", "Autoriser DeezRust sur le réseau"),
-    ("settings.phone.firewall_desc", "La première fois, Windows demande s'il faut autoriser DeezRust sur le réseau. Acceptez pour les réseaux privés."),
+    ("settings.phone.firewall_desc", "La première fois, Windows demande s'il faut autoriser DeezRust sur le réseau. Acceptez pour les réseaux privés. Si le téléphone ne trouve toujours pas l'ordinateur, vérifiez que le Wi-Fi de chez vous est bien un «\u{a0}Réseau privé\u{a0}»\u{a0}: Paramètres › Réseau et Internet › Wi-Fi › Propriétés."),
     ("settings.phone.firewall_fix", "Vous avez refusé\u{a0}? Ouvrez Sécurité Windows › Pare-feu et protection réseau › Autoriser une application via le pare-feu, puis cochez DeezRust pour les réseaux privés. Si votre antivirus a son propre pare-feu, autorisez-y DeezRust ou le port TCP {port}."),
     ("settings.phone.help", "Si le téléphone ne se connecte pas"),
     ("settings.phone.none", "Aucun téléphone pour l'instant."),

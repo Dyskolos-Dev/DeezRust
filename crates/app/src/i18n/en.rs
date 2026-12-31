@@ -515,7 +515,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("settings.phone.enabled", "Control DeezRust from a phone"),
     ("settings.phone.enabled_desc", "The phone shows a remote in its browser, with nothing to install."),
     ("settings.phone.firewall", "Allow DeezRust on the network"),
-    ("settings.phone.firewall_desc", "The first time, Windows asks whether to allow DeezRust on the network. Accept for private networks."),
+    ("settings.phone.firewall_desc", "The first time, Windows asks whether to allow DeezRust on the network. Accept for private networks. If the phone still cannot find the computer, check that your home Wi-Fi is set as a “Private network”: Settings › Network & internet › Wi-Fi › Properties."),
     ("settings.phone.firewall_fix", "You refused? Open Windows Security › Firewall & network protection › Allow an app through firewall, then tick DeezRust for private networks. If your antivirus has a firewall of its own, allow DeezRust or TCP port {port} in it."),
     ("settings.phone.help", "If the phone does not connect"),
     ("settings.phone.none", "No phone yet."),

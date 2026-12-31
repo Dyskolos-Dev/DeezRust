@@ -112,7 +112,8 @@ de les retirer.
 - Le téléphone et l'ordinateur doivent être sur le même réseau, par exemple le Wi-Fi de la maison.
 - **Pare-feu Windows** : la première fois, Windows demande s'il faut autoriser DeezRust sur le réseau.
   Acceptez pour les réseaux privés. En cas de refus, cochez DeezRust dans *Sécurité Windows ›
-  Pare-feu et protection réseau › Autoriser une application via le pare-feu*.
+  Pare-feu et protection réseau › Autoriser une application via le pare-feu*. Le Wi-Fi de chez vous doit être un
+  « Réseau privé » dans *Paramètres › Réseau et Internet › Wi-Fi › Propriétés*.
 - **Pare-feu Linux** : s'il y en a un, ouvrez le port 47800 (TCP), avec `sudo ufw allow 47800/tcp`
   ou `sudo firewall-cmd --permanent --add-port=47800/tcp && sudo firewall-cmd --reload`.
 - Désactivée au départ, la télécommande n'ouvre alors aucun port. Ne l'activez pas sur un Wi-Fi
