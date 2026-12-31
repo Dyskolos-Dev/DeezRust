@@ -23,8 +23,48 @@ License: Expat
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  SOFTWARE.
 
-Files: crates/app/assets/fonts/*
+Files: crates/app/assets/fonts/Inter-*
 Copyright: 2016 The Inter Project Authors (https://github.com/rsms/inter)
 License: OFL-1.1
  The Inter typeface, embedded in the program, is under the SIL Open Font
  License, Version 1.1. Its full text is beside this file, in Inter-LICENSE.txt.
+
+Files: crates/app/assets/fonts/Lucide-LICENSE.txt crates/remote/web/index.html
+Copyright: 2026 Lucide Icons and Contributors
+ 2013-present Cole Bemis (the icons from Feather)
+License: ISC and Expat
+ The Lucide icons, embedded in the program, are under the ISC License:
+ .
+ Permission to use, copy, modify, and/or distribute this software for any
+ purpose with or without fee is hereby granted, provided that the above
+ copyright notice and this permission notice appear in all copies.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ .
+ These come from the Feather project, by Cole Bemis, and are under the Expat
+ (MIT) license, whose text is above:
+ .
+ airplay, alert-circle, alert-octagon, alert-triangle, aperture,
+ arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down,
+ arrow-left-circle, arrow-left, arrow-right-circle, arrow-right,
+ arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar,
+ cast, check, chevron-down, chevron-left, chevron-right, chevron-up,
+ chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle,
+ clipboard, clock, code, columns, command, compass, corner-down-left,
+ corner-down-right, corner-left-down, corner-left-up, corner-right-down,
+ corner-right-up, corner-up-left, corner-up-right, crosshair, database,
+ divide-circle, divide-square, dollar-sign, download, external-link, feather,
+ frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy,
+ link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize,
+ minimize-2, minus-circle, minus-square, minus, monitor, moon,
+ more-horizontal, more-vertical, move, music, navigation-2, navigation,
+ octagon, pause-circle, percent, plus-circle, plus-square, plus, power,
+ radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile,
+ square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv,
+ type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out

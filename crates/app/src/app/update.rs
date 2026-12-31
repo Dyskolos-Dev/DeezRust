@@ -472,6 +472,10 @@ impl App {
                 self.update_dismissed = self.update_offer().map(|(v, _)| v.to_owned());
                 Task::none()
             }
+            Message::ShowLicences => {
+                self.dialog = Some(Dialog::Licences);
+                Task::none()
+            }
             Message::ShowUpdateNotes => {
                 self.dialog = Some(Dialog::UpdateNotes);
                 Task::none()

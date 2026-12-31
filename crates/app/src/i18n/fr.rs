@@ -1,5 +1,8 @@
 //! French strings. Same keys as the other table (a test checks it).
 pub const STRINGS: &[(&str, &str)] = &[
+    ("about.licence_inter", "Police Inter"),
+    ("about.licence_lucide", "Icônes Lucide"),
+    ("about.licences", "Licences"),
     ("about.report", "Signaler un problème"),
     ("about.title", "À PROPOS"),
     ("about.version", "Version {version}"),
@@ -552,7 +555,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("settings.phone.enabled_desc", "Le téléphone affiche une télécommande dans son navigateur, sans rien installer."),
     ("settings.phone.firewall", "Autoriser DeezRust sur le réseau"),
     ("settings.phone.firewall_desc", "La première fois, Windows demande s'il faut autoriser DeezRust sur le réseau. Acceptez pour les réseaux privés."),
-    ("settings.phone.firewall_fix", "Vous avez refusé\u{a0}? Ouvrez Sécurité Windows › Pare-feu et protection réseau › Autoriser une application via le pare-feu, puis cochez DeezRust pour les réseaux privés."),
+    ("settings.phone.firewall_fix", "Vous avez refusé\u{a0}? Ouvrez Sécurité Windows › Pare-feu et protection réseau › Autoriser une application via le pare-feu, puis cochez DeezRust pour les réseaux privés. Si votre antivirus a son propre pare-feu, autorisez-y DeezRust ou le port TCP {port}."),
     ("settings.phone.help", "Si le téléphone ne se connecte pas"),
     ("settings.phone.none", "Aucun téléphone pour l'instant."),
     ("settings.phone.pair", "Associer un téléphone"),
@@ -867,7 +870,7 @@ pub const LINUX: &[(&str, &str)] = &[
         "Fenêtre et zone de notification, sur les bureaux qui les affichent.",
     ),
     ("settings.phone.firewall", "Ouvrir le port dans le pare-feu"),
-    ("settings.phone.firewall_desc", "Si cet ordinateur a un pare-feu, il peut bloquer la télécommande. Une commande dans un terminal ouvre le port {port}."),
+    ("settings.phone.firewall_desc", "Si cet ordinateur a un pare-feu, il peut bloquer la télécommande. Cette commande, dans un terminal, ouvre son port."),
     ("settings.phone.firewall_fix", "Ubuntu, Mint (ufw)\u{a0}: sudo ufw allow {port}/tcp\nFedora, openSUSE (firewalld)\u{a0}: sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload"),
     (
         "settings.system.notifications_desc",

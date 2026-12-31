@@ -420,6 +420,8 @@ pub enum Message {
     /// Not now: the banner goes until the next version or the next start.
     DismissUpdate,
     ShowUpdateNotes,
+    /// The licences of what is in the program.
+    ShowLicences,
     CloseDialog,
     /// Ask before clearing the offline library (true), or give up (false).
     ConfirmClearOffline(bool),

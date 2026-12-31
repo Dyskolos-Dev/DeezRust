@@ -1,5 +1,8 @@
 //! English strings. Same keys as the other table (a test checks it).
 pub const STRINGS: &[(&str, &str)] = &[
+    ("about.licence_inter", "Inter typeface"),
+    ("about.licence_lucide", "Lucide icons"),
+    ("about.licences", "Licences"),
     ("about.report", "Report a problem"),
     ("about.title", "ABOUT"),
     ("about.version", "Version {version}"),
@@ -513,7 +516,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("settings.phone.enabled_desc", "The phone shows a remote in its browser, with nothing to install."),
     ("settings.phone.firewall", "Allow DeezRust on the network"),
     ("settings.phone.firewall_desc", "The first time, Windows asks whether to allow DeezRust on the network. Accept for private networks."),
-    ("settings.phone.firewall_fix", "You refused? Open Windows Security › Firewall & network protection › Allow an app through firewall, then tick DeezRust for private networks."),
+    ("settings.phone.firewall_fix", "You refused? Open Windows Security › Firewall & network protection › Allow an app through firewall, then tick DeezRust for private networks. If your antivirus has a firewall of its own, allow DeezRust or TCP port {port} in it."),
     ("settings.phone.help", "If the phone does not connect"),
     ("settings.phone.none", "No phone yet."),
     ("settings.phone.pair", "Pair a phone"),
@@ -801,7 +804,7 @@ pub const LINUX: &[(&str, &str)] = &[
         "Window and notification area, on desktops that show them.",
     ),
     ("settings.phone.firewall", "Open the port in the firewall"),
-    ("settings.phone.firewall_desc", "If this computer has a firewall, it may block the remote. A command in a terminal opens port {port}."),
+    ("settings.phone.firewall_desc", "If this computer has a firewall, it may block the remote. This command, in a terminal, opens its port."),
     ("settings.phone.firewall_fix", "Ubuntu, Mint (ufw): sudo ufw allow {port}/tcp\nFedora, openSUSE (firewalld): sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload"),
     (
         "settings.system.notifications_desc",

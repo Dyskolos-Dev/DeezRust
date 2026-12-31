@@ -1290,6 +1290,31 @@ async fn an_update_is_offered_until_put_off_or_skipped() {
 }
 
 #[tokio::test]
+async fn the_licences_of_the_fonts_are_shown() {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    send(&mut app, Message::Navigate(Route::Settings)).await;
+    let wanted = {
+        let mut ui = simulate_at(&app, Size::new(1_320.0, 3_000.0));
+        ui.click("Licences").expect("in the About section");
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    for message in wanted {
+        send(&mut app, message).await;
+    }
+    for notice in [
+        include_str!("../../assets/fonts/Inter-LICENSE.txt"),
+        include_str!("../../assets/fonts/Lucide-LICENSE.txt"),
+    ] {
+        assert!(simulate(&app).find(notice).is_ok());
+    }
+    Screens::new().await.draw(&app, "licences");
+}
+
+#[tokio::test]
 async fn closing_hides_in_the_tray_only_when_it_can_come_back() {
     let mut app = logged_in(Settings::default()).await;
     let main = app.main_window.unwrap();

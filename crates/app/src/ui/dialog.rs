@@ -1,6 +1,6 @@
 //! Dialogs over the main window: pick a playlist, name one, confirm its removal, read what an
 //! update brings, confirm putting the look back as it was, pair a phone (in
-//! [`crate::ui::pairing`]).
+//! [`crate::ui::pairing`]), the licences of the fonts.
 use crate::app::{App, Ctx, Element, Message, TrackSource};
 use crate::backend::BackendResult;
 use crate::ui::pairing;
@@ -19,6 +19,9 @@ use iced::{Alignment, Length};
 
 pub const NAME_INPUT: &str = "playlist-name";
 const WIDTH: f32 = 420.0;
+const WIDTH_LICENCES: f32 = 540.0;
+const INTER: &str = include_str!("../../assets/fonts/Inter-LICENSE.txt");
+const LUCIDE: &str = include_str!("../../assets/fonts/Lucide-LICENSE.txt");
 
 #[derive(Debug, Clone)]
 pub enum Dialog {
@@ -44,6 +47,8 @@ pub enum Dialog {
     ClearStats,
     /// Pair a phone, or turn the remote on first.
     Phone,
+    /// The licences of the fonts in the program, whose notice goes where they go.
+    Licences,
 }
 
 /// What happens to the user's playlists.
@@ -96,9 +101,11 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
         Dialog::ResetLook => (cx.t("settings.reset_look"), reset_look(cx)),
         Dialog::ClearStats => (cx.t("settings.privacy.clear"), clear_stats(cx)),
         Dialog::Phone => (cx.t("remote.title"), pairing::view(app, cx)),
+        Dialog::Licences => (cx.t("about.licences"), licences(cx)),
     };
     let width = match dialog {
         Dialog::Phone => pairing::width(app),
+        Dialog::Licences => WIDTH_LICENCES,
         _ => WIDTH,
     };
     let head = row![
@@ -157,6 +164,32 @@ fn update_notes<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         .max_height(420),
     ]
     .spacing(space::M)
+    .into()
+}
+
+fn licences<'a>(cx: &Ctx<'a>) -> Element<'a> {
+    let font = |title, licence: &'static str| {
+        column![
+            text(title).size(size::LEAD).font(SEMIBOLD),
+            text(licence)
+                .size(size::SMALL + 0.5)
+                .color(cx.pal.muted)
+                .width(Length::Fill),
+        ]
+        .spacing(space::S)
+        .padding(iced::Padding::default().right(space::L))
+    };
+    let both = column![
+        font(cx.t("about.licence_inter"), INTER),
+        font(cx.t("about.licence_lucide"), LUCIDE),
+    ]
+    .spacing(space::XL);
+    container(
+        scrollable(both)
+            .direction(style::slim())
+            .style(style::scroll(cx.pal)),
+    )
+    .max_height(420)
     .into()
 }
 
