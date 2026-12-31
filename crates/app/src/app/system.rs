@@ -120,6 +120,7 @@ impl App {
         self.backend.shutdown();
         // Takes the tray icon away and clears Discord.
         self.desktop = None;
+        self.remote.stop();
         iced::exit()
     }
 

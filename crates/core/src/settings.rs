@@ -17,6 +17,7 @@ pub struct Settings {
     /// The last order chosen for each kind of list.
     pub sorting: Sorting,
     pub privacy: Privacy,
+    pub remote: Remote,
     /// The page shown when DeezRust last closed, as a route path, for [`StartPage::Last`]. State
     /// rather than a setting: exports leave it out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,6 +413,32 @@ impl Default for Privacy {
     }
 }
 
+/// DeezRust controlled from a phone, over the local network. The paired phones are not settings:
+/// the server keeps them in a file of its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remote {
+    /// Off: no port is open.
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Remote {
+    /// The same as dz-remote's.
+    pub const DEFAULT_PORT: u16 = 47_800;
+    /// The ports to choose from: those below are the system's.
+    pub const PORTS: std::ops::RangeInclusive<u16> = 1024..=u16::MAX;
+}
+
+impl Default for Remote {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: Self::DEFAULT_PORT,
+        }
+    }
+}
+
 impl Settings {
     /// Load from disk; a missing or unreadable file yields the defaults.
     pub fn load() -> Self {
@@ -453,7 +480,7 @@ impl Settings {
 
     /// Reads a file made by [`Settings::export`]. What belongs to this computer stays as it is
     /// in `here`: where the offline library is (it moves only with its files), the output
-    /// device and the last page.
+    /// device, the last page, and whether phones may control it (a file never opens a port).
     pub fn import(json: &str, here: &Settings) -> Result<Settings, ImportError> {
         let value: serde_json::Value =
             serde_json::from_str(json).map_err(|e| ImportError::NotJson(e.to_string()))?;
@@ -474,6 +501,7 @@ impl Settings {
             .output_device
             .clone_from(&here.audio.output_device);
         settings.last_page.clone_from(&here.last_page);
+        settings.remote.clone_from(&here.remote);
         Ok(settings)
     }
 
@@ -507,6 +535,7 @@ impl Settings {
                 "downloads.concurrent",
                 (1..=8).contains(&self.downloads.concurrent),
             ),
+            ("remote.port", Remote::PORTS.contains(&self.remote.port)),
         ];
         match checks.into_iter().find(|(_, ok)| !ok) {
             Some((name, _)) => Err(name.to_owned()),
@@ -645,6 +674,30 @@ mod tests {
         assert_eq!(imported.downloads.folder, here.downloads.folder);
         assert_eq!(imported.audio.output_device, None);
         assert_eq!(imported.last_page, here.last_page);
+    }
+
+    #[test]
+    fn the_phone_remote_is_off_until_turned_on_here() {
+        let old: Settings = serde_json::from_str(r#"{"audio":{"volume":0.5}}"#).unwrap();
+        assert!(!old.remote.enabled);
+        assert_eq!(old.remote.port, Remote::DEFAULT_PORT);
+        let partial: Settings = serde_json::from_str(r#"{"remote":{"enabled":true}}"#).unwrap();
+        assert_eq!(partial.remote.port, Remote::DEFAULT_PORT);
+
+        let on = Settings {
+            remote: Remote {
+                enabled: true,
+                port: 50_000,
+            },
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&on).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), on);
+        // A file from another computer neither opens nor closes the port of this one.
+        let here = Settings::default();
+        let imported = Settings::import(&on.export(), &here).unwrap();
+        assert_eq!(imported.remote, here.remote);
+        assert_eq!(Settings::import(&here.export(), &on).unwrap(), on);
     }
 
     #[test]

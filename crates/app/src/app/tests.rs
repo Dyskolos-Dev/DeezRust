@@ -5,6 +5,8 @@
 //! as a PNG there, to look at the UI without clicking through it; with
 //! `DEEZRUST_SNAPSHOTS_ONLY=dark-fr-home,settings` too, only the screens whose name holds one of
 //! these (a PNG takes a renderer of its own: the whole set takes long).
+mod remote;
+
 use super::*;
 use crate::backend::mock::MockBackend;
 use crate::backend::{episode_track, DownloadState, PlayerEvent};
@@ -446,6 +448,7 @@ async fn settings_round_trip() {
         SettingsMsg::MediaKeys(false),
         SettingsMsg::GlobalHotkeys(true),
         SettingsMsg::Notifications(true),
+        SettingsMsg::RemotePort(50_000),
         SettingsMsg::Language(Language::English),
     ];
     for change in changes {
@@ -1284,6 +1287,31 @@ async fn an_update_is_offered_until_put_off_or_skipped() {
     send(&mut app, Message::SkipUpdate).await;
     sync(&mut app).await;
     assert!(app.update_offer().is_none());
+}
+
+#[tokio::test]
+async fn the_licences_of_the_fonts_are_shown() {
+    let settings = Settings {
+        language: Language::English,
+        ..Settings::default()
+    };
+    let mut app = logged_in(settings).await;
+    send(&mut app, Message::Navigate(Route::Settings)).await;
+    let wanted = {
+        let mut ui = simulate_at(&app, Size::new(1_320.0, 3_000.0));
+        ui.click("Licences").expect("in the About section");
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    for message in wanted {
+        send(&mut app, message).await;
+    }
+    for notice in [
+        include_str!("../../assets/fonts/Inter-LICENSE.txt"),
+        include_str!("../../assets/fonts/Lucide-LICENSE.txt"),
+    ] {
+        assert!(simulate(&app).find(notice).is_ok());
+    }
+    Screens::new().await.draw(&app, "licences");
 }
 
 #[tokio::test]

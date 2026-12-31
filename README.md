@@ -16,6 +16,8 @@ Client Deezer de bureau pour Windows et Linux, moderne, écrit entièrement en R
 - **Hors connexion** : téléchargez des titres, des albums et des playlists. Les playlists
   téléchargées suivent leurs changements sur Deezer. Sans réseau, DeezRust s'ouvre directement sur
   vos téléchargements, puis se reconnecte tout seul.
+- **Télécommande sur téléphone** : contrôlez DeezRust depuis le navigateur de votre téléphone, sans
+  rien y installer (voir [la télécommande](#télécommande-sur-téléphone)).
 - **Discord** : le titre en cours s'affiche sur votre profil (voir
   [la configuration](#discord)).
 - **Windows** : touches multimédias, zone de notification, raccourcis globaux, mini-lecteur,
@@ -100,6 +102,22 @@ qualité, la taille maximale et l'usage des connexions limitées se choisissent 
 Se déconnecter ne supprime pas les téléchargements ; *Réglages › Téléchargements* permet de les
 effacer.
 
+### Télécommande sur téléphone
+
+Cliquez sur le téléphone en haut de la fenêtre, activez la télécommande, puis scannez le QR code avec
+l'appareil photo du téléphone. Lecture, volume, file d'attente, recherche et bibliothèque se
+contrôlent alors depuis son navigateur. *Réglages › Téléphone* liste les téléphones associés et permet
+de les retirer.
+
+- Le téléphone et l'ordinateur doivent être sur le même réseau, par exemple le Wi-Fi de la maison.
+- **Pare-feu Windows** : la première fois, Windows demande s'il faut autoriser DeezRust sur le réseau.
+  Acceptez pour les réseaux privés. En cas de refus, cochez DeezRust dans *Sécurité Windows ›
+  Pare-feu et protection réseau › Autoriser une application via le pare-feu*.
+- **Pare-feu Linux** : s'il y en a un, ouvrez le port 47800 (TCP), avec `sudo ufw allow 47800/tcp`
+  ou `sudo firewall-cmd --permanent --add-port=47800/tcp && sudo firewall-cmd --reload`.
+- Désactivée au départ, la télécommande n'ouvre alors aucun port. Ne l'activez pas sur un Wi-Fi
+  public : la connexion entre le téléphone et l'ordinateur n'est pas chiffrée.
+
 ### Raccourcis globaux
 
 À activer dans *Réglages › Système*. Ils fonctionnent depuis n'importe quelle application (sous
@@ -176,6 +194,7 @@ sont dans [`packaging/README.md`](packaging/README.md).
 | `crates/offline` (`dz-offline`) | Téléchargements et bibliothèque hors ligne (cache chiffré) |
 | `crates/desktop` (`dz-desktop`) | Discord RPC, contrôles média, zone de notification, raccourcis globaux |
 | `crates/updater` (`dz-updater`) | Mises à jour automatiques depuis les releases GitHub |
+| `crates/remote` (`dz-remote`) | Télécommande sur téléphone : serveur local et application web |
 | `crates/login` (`deezrust-login`) | Fenêtre de connexion sous Linux (WebKitGTK) |
 | `crates/app` (`deezrust`) | Application (UI iced) |
 

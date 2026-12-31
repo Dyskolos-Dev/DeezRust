@@ -5,7 +5,7 @@
 //! [`CommandPalette`] is its state, [`entries`] what it offers for the query typed (fuzzy-matched
 //! by [`score`]), [`view`] the overlay the shell lays over the window, and
 //! [`App::on_command_palette`] how its messages change the app.
-use crate::app::{App, Collection, Ctx, Element, FsMsg, Loadable, Message, Panel};
+use crate::app::{App, Collection, Ctx, Element, FsMsg, Loadable, Message, Panel, RemoteMsg};
 use crate::backend::{BackendResult, PlayerCommand, RepeatMode};
 use crate::pages::settings::{SettingsMsg, SettingsSection};
 use crate::route::Route;
@@ -268,10 +268,12 @@ pub enum Act {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Controls DeezRust from a phone.
+    Phone,
 }
 
 impl Act {
-    pub const ALL: [Act; 13] = [
+    pub const ALL: [Act; 14] = [
         Act::PlayPause,
         Act::Next,
         Act::Previous,
@@ -285,6 +287,7 @@ impl Act {
         Act::VolumeUp,
         Act::VolumeDown,
         Act::Mute,
+        Act::Phone,
     ];
 
     fn message(self, app: &App) -> Message {
@@ -305,6 +308,7 @@ impl Act {
             Act::VolumeUp => Message::Volume((volume + VOLUME_STEP).min(1.0)),
             Act::VolumeDown => Message::Volume((volume - VOLUME_STEP).max(0.0)),
             Act::Mute => Message::ToggleMute,
+            Act::Phone => Message::Remote(RemoteMsg::Open),
         }
     }
 }
@@ -549,6 +553,11 @@ fn entry(app: &App, group: Group, command: Command) -> Entry {
                     };
                     (t(label), volume, Icon::VolumeX)
                 }
+                Act::Phone => (
+                    t("command.phone"),
+                    on_off(app.settings.remote.enabled),
+                    Icon::Smartphone,
+                ),
             }
         }
         Command::Go(route) => {

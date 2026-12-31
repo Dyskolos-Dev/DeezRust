@@ -36,6 +36,14 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             pal.accent_text,
             open(brand::ISSUES_URL)
         ),
+        dot(),
+        link(
+            pal,
+            cx.t("about.licences"),
+            small,
+            pal.accent_text,
+            Message::ShowLicences,
+        ),
     ]
     .spacing(space::S)
     .align_y(Alignment::Center);

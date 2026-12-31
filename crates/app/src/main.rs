@@ -82,6 +82,7 @@ fn log_to_stderr() {
         "dz_desktop",
         "dz_offline",
         "dz_player",
+        "dz_remote",
         "dz_updater",
     ];
     tracing_subscriber::registry()
