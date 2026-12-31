@@ -309,3 +309,51 @@ async fn a_drag_ends_when_its_track_goes() {
         assert_eq!(moved, survives, "{change:?}: {messages:?}");
     }
 }
+
+/// The list changes between the press and the release: what comes under the mouse is not played.
+#[tokio::test]
+async fn a_click_is_not_for_the_track_that_took_the_place() {
+    for (change, plays) in [
+        (PlayerCommand::Enqueue(numbered(1)), true),
+        (PlayerCommand::Next, false),
+        (PlayerCommand::RemoveFromQueue(2), false),
+        (PlayerCommand::RemoveFromQueue(4), false),
+        (PlayerCommand::MoveInQueue { from: 6, to: 2 }, false),
+    ] {
+        let mut app = with_panel(8).await;
+        let size = main_window_settings().size;
+        let mut renderer = <iced::Renderer as Headless>::new(theme::FONT, 16.into(), None)
+            .await
+            .unwrap();
+        let at = row(&mut simulate(&app), "Queued 4").center();
+        let mut act = |app: &App, cache, event| {
+            let window = app.main_window.unwrap();
+            let mut ui = UserInterface::build(app.view(window), size, cache, &mut renderer);
+            let mut messages = Vec::new();
+            let _ = ui.update(
+                &[iced::Event::Mouse(event)],
+                mouse::Cursor::Available(at),
+                &mut renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut messages,
+            );
+            (ui.into_cache(), messages)
+        };
+        let [down, up] = [
+            mouse::Event::ButtonPressed(mouse::Button::Left),
+            mouse::Event::ButtonReleased(mouse::Button::Left),
+        ];
+        let (cache, _) = act(&app, user_interface::Cache::default(), down);
+        send(&mut app, Message::Player(change.clone())).await;
+        sync(&mut app).await;
+        let (cache, messages) = act(&app, cache, up);
+        let played = |messages: &[Message]| {
+            let play = |m: &Message| matches!(m, Message::PlayFrom(..));
+            messages.iter().any(play)
+        };
+        assert_eq!(played(&messages), plays, "{change:?}: {messages:?}");
+        // The next click is a click.
+        let (cache, _) = act(&app, cache, down);
+        assert!(played(&act(&app, cache, up).1), "{change:?}");
+    }
+}

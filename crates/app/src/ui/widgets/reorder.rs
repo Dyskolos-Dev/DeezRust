@@ -109,6 +109,8 @@ pub fn reorder<'a>(
 struct Grab {
     /// Its index in the whole list, and what it stands for.
     index: usize,
+    /// Its place among the rows when it was pressed.
+    row: usize,
     id: u64,
     from: Point,
     at: Point,
@@ -120,6 +122,8 @@ struct Grab {
 #[derive(Default)]
 struct State {
     grab: Option<Grab>,
+    /// Another row took the place of the one that is pressed: letting go is no click on it.
+    stale: bool,
     /// How far down the list is scrolled.
     offset: f32,
 }
@@ -203,6 +207,27 @@ impl Reorder<'_> {
         (to != from).then_some((from, to))
     }
 
+    /// The row under the mouse forgets that it is pressed.
+    fn let_go(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        viewport: &Rectangle,
+    ) {
+        self.list.as_widget_mut().update(
+            &mut tree.children[0],
+            &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            layout,
+            mouse::Cursor::Unavailable,
+            renderer,
+            clipboard,
+            &mut Shell::new(&mut Vec::new()),
+            viewport,
+        );
+    }
+
     fn scroll(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer, by: f32) -> f32 {
         let mut scroll = Scroll { by, offset: 0.0 };
         self.list
@@ -228,6 +253,8 @@ impl Widget<Message, Theme, Renderer> for Reorder<'_> {
     fn diff(&self, tree: &mut Tree) {
         // The list changed under the mouse (the track started, it was removed from a phone).
         let state = tree.state.downcast_mut::<State>();
+        let pressed = state.grab.as_ref().filter(|g| !g.dragging);
+        state.stale |= pressed.is_some_and(|g| self.ids.get(g.row) != Some(&g.id));
         state.grab.take_if(|grab| {
             let row = grab.index.checked_sub(self.first);
             row.and_then(|i| self.ids.get(i)) != Some(&grab.id)
@@ -276,6 +303,10 @@ impl Widget<Message, Theme, Renderer> for Reorder<'_> {
         let offset = self.scroll(tree, layout, renderer, 0.0);
         let state = tree.state.downcast_mut::<State>();
         state.offset = offset;
+        if std::mem::take(&mut state.stale) {
+            self.let_go(tree, layout, renderer, clipboard, viewport);
+        }
+        let state = tree.state.downcast_mut::<State>();
 
         // Under a drag, the list hears of no mouse but the wheel.
         let mut below = cursor;
@@ -286,20 +317,13 @@ impl Widget<Message, Theme, Renderer> for Reorder<'_> {
                 }
                 if !grab.dragging && grab.at.distance(grab.from) > THRESHOLD {
                     grab.dragging = true;
-                    // The row under the mouse lets go of its press: it is not a click any more.
-                    let mut unheard = Vec::new();
-                    self.list.as_widget_mut().update(
-                        &mut tree.children[0],
-                        &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-                        layout,
-                        mouse::Cursor::Unavailable,
-                        renderer,
-                        clipboard,
-                        &mut Shell::new(&mut unheard),
-                        viewport,
-                    );
+                    // It is not a click any more.
+                    self.let_go(tree, layout, renderer, clipboard, viewport);
                 }
             }
+        }
+        let state = tree.state.downcast_mut::<State>();
+        if let Some(grab) = &mut state.grab {
             if grab.dragging {
                 below = mouse::Cursor::Unavailable;
                 match event {
@@ -360,6 +384,7 @@ impl Widget<Message, Theme, Renderer> for Reorder<'_> {
                 let on_button = buttons.is_some_and(|right| at.x > right - self.buttons);
                 state.grab = row.filter(|_| !on_button).map(|i| Grab {
                     index: self.first + i,
+                    row: i,
                     id: self.ids[i],
                     from: at,
                     at,
@@ -411,7 +436,7 @@ impl Widget<Message, Theme, Renderer> for Reorder<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        let State { grab, offset } = tree.state.downcast_ref::<State>();
+        let State { grab, offset, .. } = tree.state.downcast_ref::<State>();
         let grab = grab.as_ref().filter(|g| g.dragging);
         let cursor = match grab {
             Some(_) => mouse::Cursor::Unavailable,
