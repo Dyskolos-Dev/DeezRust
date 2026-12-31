@@ -3,7 +3,7 @@
 use crate::testutil::{sine, wav_bytes};
 use crate::{
     MediaSource, NullCapture, NullOutput, OutputKind, PlaybackState, Player, PlayerEvent,
-    RepeatMode, SourceError,
+    QueueSnapshot, RepeatMode, SourceError,
 };
 use crossbeam_channel::Receiver;
 use dz_core::model::Track;
@@ -386,6 +386,84 @@ fn switching_device_keeps_the_position() {
             .all(|e| !matches!(e, PlayerEvent::TrackChanged { .. })),
         "same track"
     );
+}
+
+#[test]
+fn a_restored_queue_waits_unopened_then_goes_on_from_there() {
+    let (lib, tracks) = levels(3, 2.0);
+    let (player, rx, capture, opened) = recorded_player(lib, settings(), 4.0);
+    let saved = QueueSnapshot {
+        tracks,
+        current: Some(1),
+        repeat: RepeatMode::All,
+        ..Default::default()
+    };
+    player.restore(saved.clone(), 1_500);
+    assert!(player.settle(Duration::from_secs(20)));
+    let status = player.status();
+    assert_eq!(status.state, PlaybackState::Paused);
+    assert_eq!(status.track.map(|t| t.id), Some(2));
+    assert_eq!((status.index, status.position_ms), (Some(1), 1_500));
+    assert_eq!(status.queue, saved);
+
+    // Whatever is done to it in pause, nothing is opened.
+    player.seek(500);
+    player.set_shuffle(true);
+    player.set_shuffle(false);
+    player.next();
+    player.previous();
+    player.seek(1_000);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(opened.lock().is_empty());
+    let status = player.status();
+    assert_eq!(status.track.map(|t| t.id), Some(2));
+    assert_eq!(status.position_ms, 1_000);
+
+    player.set_repeat(RepeatMode::Off);
+    player.settle(Duration::from_secs(20));
+    rx.try_iter().for_each(drop);
+    player.toggle();
+    // The same track goes on: only the next one is a new one.
+    assert_eq!(started_until_the_stop(&rx), [3]);
+    assert_eq!(*opened.lock(), [2, 3]);
+    // A second of the first, and the whole of the other.
+    assert_eq!(capture.frames(), 48_000 + 96_000);
+}
+
+#[test]
+fn what_is_played_instead_of_a_restored_queue_starts_at_once() {
+    let (lib, tracks) = levels(3, 0.5);
+    let (player, rx, _capture, opened) = recorded_player(lib, settings(), 4.0);
+    let saved = QueueSnapshot {
+        tracks: tracks.clone(),
+        current: Some(0),
+        ..Default::default()
+    };
+    player.restore(saved, 300);
+    player.set_queue(tracks[2..].to_vec(), 0);
+    wait_for(&rx, 10, "the stop", is_state(PlaybackState::Stopped));
+    assert_eq!(*opened.lock(), [3]);
+    // An empty one stops.
+    player.restore(QueueSnapshot::default(), 300);
+    assert!(player.settle(Duration::from_secs(20)));
+    let status = player.status();
+    assert_eq!((status.track, status.position_ms), (None, 0));
+    assert_eq!(status.state, PlaybackState::Stopped);
+}
+
+#[test]
+fn a_track_restored_past_its_end_leads_to_the_next() {
+    let (lib, tracks) = levels(2, 0.5);
+    let (player, rx, capture) = player(lib, settings(), 4.0);
+    let saved = QueueSnapshot {
+        tracks,
+        current: Some(0),
+        ..Default::default()
+    };
+    player.restore(saved, 90_000);
+    player.play();
+    assert_eq!(started_until_the_stop(&rx), [1, 2]);
+    assert_eq!(capture.frames(), 24_000, "the whole of the next one only");
 }
 
 #[test]

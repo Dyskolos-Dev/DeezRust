@@ -262,11 +262,12 @@ pub fn insert_play(conn: &Connection, play: &Play, offset: i64) -> rusqlite::Res
     Ok(conn.last_insert_rowid())
 }
 
-/// How long the play of `track_id` started at `ts` was heard, now that more of it was.
+/// How long the last play of `track_id` was heard, now that more of it was. It started at `ts`,
+/// or before when the app was closed meanwhile.
 pub fn set_seconds(conn: &Connection, track_id: Id, ts: i64, seconds: u32) -> rusqlite::Result<()> {
     conn.execute(
-        "UPDATE plays SET seconds = ?3 WHERE id = \
-         (SELECT id FROM plays WHERE track_id = ?1 AND ts = ?2 ORDER BY id DESC LIMIT 1)",
+        "UPDATE plays SET seconds = MAX(seconds, ?3) WHERE id = \
+         (SELECT id FROM plays WHERE track_id = ?1 AND ts <= ?2 ORDER BY ts DESC, id DESC LIMIT 1)",
         params![sql_id(track_id), ts, seconds],
     )?;
     Ok(())

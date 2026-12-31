@@ -37,6 +37,9 @@ pub struct Desktop {
     /// The main window, which the media controls belong to.
     hwnd: Option<isize>,
     shown: Option<Shown>,
+    /// Something played since there is a track: one that only waits, as at start, is nobody's
+    /// business.
+    heard: bool,
 }
 
 /// What was last told about the playback.
@@ -109,6 +112,11 @@ fn start_with_windows(i18n: I18n, on: bool) -> Option<String> {
     Some(i18n.tf("error.autostart", &[("error", &error.to_string())]))
 }
 
+/// Whether something played since there is a track, `before` being the last answer.
+fn heard(before: bool, track: bool, playing: bool) -> bool {
+    track && (before || playing)
+}
+
 impl Desktop {
     /// Starts everything but the media controls of Windows, which wait for the main window. Also returns
     /// what the user will do there, and what to tell them now.
@@ -159,6 +167,7 @@ impl Desktop {
             media: None,
             hwnd: None,
             shown: None,
+            heard: false,
             events,
         };
         desktop.set_tray_icon(settings.appearance.app_icon);
@@ -273,6 +282,7 @@ impl Desktop {
                 tray.set_now_playing(playback.track.as_ref(), playback.playing);
             }
         }
+        self.heard = heard(self.heard, playback.track.is_some(), playback.playing);
         let Some(track) = &playback.track else {
             self.discord.clear();
             if let Some(media) = &mut self.media {
@@ -292,13 +302,24 @@ impl Desktop {
         if playback.playing {
             self.notifier.track_changed(track);
         }
-        self.discord.update(playing);
+        if self.heard {
+            self.discord.update(playing);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_that_waits_since_the_start_is_not_for_discord() {
+        assert!(!heard(false, true, false));
+        assert!(heard(false, true, true));
+        // Paused by the user, it may be shown; not once there was none.
+        assert!(heard(true, true, false));
+        assert!(!heard(true, false, false));
+    }
 
     #[test]
     fn only_what_changed_is_told() {

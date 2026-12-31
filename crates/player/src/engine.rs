@@ -8,7 +8,7 @@ use crate::output::{
     Backend, CpalOutput, NullBackend, OutputEvent, OutputKind, OutputShared, Sink,
 };
 use crate::player::{Hub, PlaybackState, PlayerEvent};
-use crate::queue::{Queue, RepeatMode};
+use crate::queue::{Queue, QueueSnapshot, RepeatMode};
 use crate::source::SourceProvider;
 use crate::stream::{StreamMsg, TrackStream};
 use crossbeam_channel::{select, unbounded, Receiver, Sender};
@@ -48,6 +48,13 @@ pub(crate) enum Command {
         tracks: Vec<Track>,
         start: usize,
     },
+    /// Puts a queue back, paused.
+    Restore {
+        queue: Box<QueueSnapshot>,
+        position_ms: u64,
+    },
+    /// Answers once the commands before it are done.
+    Settle(Sender<()>),
     Append(Vec<Track>),
     PlayNext(Vec<Track>),
     Remove(usize),
@@ -176,6 +183,8 @@ pub(crate) struct Engine {
     muted: bool,
     queue: Queue,
     intent: Intent,
+    /// Paused since the queue was put back: nothing is opened until it plays.
+    held: bool,
     reported: PlaybackState,
     cur: Option<Layer>,
     next: Option<Layer>,
@@ -235,6 +244,7 @@ impl Engine {
             muted: false,
             queue: Queue::new(seed),
             intent: Intent::Stopped,
+            held: false,
             reported: PlaybackState::Stopped,
             cur: None,
             next: None,
@@ -349,6 +359,20 @@ impl Engine {
                     self.set_intent(Intent::Playing);
                 }
             }
+            Command::Restore { queue, position_ms } => {
+                self.queue.restore(*queue);
+                self.emit_queue();
+                if self.queue.is_empty() {
+                    self.stop();
+                } else {
+                    self.held = true;
+                    self.start_current(position_ms);
+                    self.set_intent(Intent::Paused);
+                }
+            }
+            Command::Settle(done) => {
+                let _ = done.send(());
+            }
             Command::Append(tracks) => {
                 self.queue.append(tracks);
                 self.continue_after_end();
@@ -412,6 +436,7 @@ impl Engine {
 
     fn set_intent(&mut self, intent: Intent) {
         self.intent = intent;
+        self.held &= intent != Intent::Playing;
         self.shared.set_paused(intent != Intent::Playing);
         self.update_state();
     }
@@ -758,7 +783,7 @@ impl Engine {
             self.device_retry_at = Some(Instant::now() + DEVICE_RETRY);
         }
         self.maintain_output();
-        if self.intent != Intent::Stopped {
+        if self.intent != Intent::Stopped && !self.held {
             self.ensure_current();
         }
         if self.intent == Intent::Playing {

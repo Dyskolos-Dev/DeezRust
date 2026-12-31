@@ -16,6 +16,7 @@ impl App {
                 let _ = show.send(DesktopEvent::ShowWindow);
             });
         }
+        resume::when_the_system_ends(self.backend.clone(), desktop.sender());
         self.tray = desktop.has_tray();
         self.desktop = Some(desktop);
         for problem in problems {

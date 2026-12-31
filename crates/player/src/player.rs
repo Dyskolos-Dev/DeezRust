@@ -5,13 +5,14 @@ use crate::error::{PlayerError, Result};
 use crate::output::{output_devices, OutputDevice, OutputKind};
 use crate::queue::{QueueSnapshot, RepeatMode};
 use crate::source::SourceProvider;
-use crossbeam_channel::{unbounded, Receiver, Sender};
+use crossbeam_channel::{bounded, unbounded, Receiver, Sender};
 use dz_core::model::Track;
 use dz_core::settings::Audio;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PlaybackState {
@@ -238,6 +239,23 @@ impl Player {
     /// Replaces the queue and starts playing `tracks[start]`.
     pub fn set_queue(&self, tracks: Vec<Track>, start: usize) {
         self.send(Command::SetQueue { tracks, start });
+    }
+
+    /// Puts a queue back as it was, in place of the current one, paused `position_ms` into its
+    /// current track. No source is opened before playback goes on.
+    pub fn restore(&self, queue: QueueSnapshot, position_ms: u64) {
+        self.send(Command::Restore {
+            queue: Box::new(queue),
+            position_ms,
+        });
+    }
+
+    /// Waits until every command given so far was carried out: [`status`](Self::status) then
+    /// tells what they led to. False when that takes longer than `limit`.
+    pub fn settle(&self, limit: Duration) -> bool {
+        let (tx, rx) = bounded(1);
+        self.send(Command::Settle(tx));
+        rx.recv_timeout(limit).is_ok()
     }
 
     pub fn append(&self, tracks: Vec<Track>) {

@@ -36,6 +36,8 @@ struct Current {
     play: Play,
     duration_ms: u64,
     listened_ms: u64,
+    /// What of it was heard before the app was closed.
+    before_ms: u64,
     /// The last position the player gave.
     position: Option<u64>,
     playing: bool,
@@ -51,6 +53,7 @@ impl Current {
             play,
             duration_ms,
             listened_ms: 0,
+            before_ms: 0,
             position: None,
             playing: true,
             counted: false,
@@ -82,6 +85,27 @@ impl Listening {
             u64::from(track.duration_secs) * 1000,
         ));
         notes
+    }
+
+    /// The track that just started was playing when the app was closed, `heard_ms` of it heard:
+    /// it is still the same listen, which counts once.
+    pub fn goes_on(&mut self, heard_ms: u64) {
+        if let Some(current) = &mut self.current {
+            current.listened_ms = heard_ms;
+            current.before_ms = heard_ms;
+            current.saved_ms = heard_ms;
+            current.counted = counts(heard_ms, current.duration_ms);
+        }
+    }
+
+    /// The music starts (at Unix time `now`), maybe long after the track was announced.
+    pub fn begins(&mut self, offline: bool, now: i64) {
+        if let Some(current) = &mut self.current {
+            if current.listened_ms == current.before_ms {
+                current.play.ts = now;
+                current.play.offline = offline;
+            }
+        }
     }
 
     /// The track that plays, if any.
@@ -169,7 +193,7 @@ impl Listening {
             }
             return Vec::new();
         }
-        if current.listened_ms == 0 {
+        if current.listened_ms == current.before_ms {
             return Vec::new();
         }
         vec![Note::Skip(Skip {

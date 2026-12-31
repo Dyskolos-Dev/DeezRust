@@ -3,6 +3,7 @@
 //! in [`crate::ui::shell`] and [`crate::ui::mini`].
 mod now_playing;
 pub mod remote;
+mod resume;
 mod sort;
 mod system;
 mod update;
