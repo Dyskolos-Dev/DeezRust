@@ -110,12 +110,19 @@ contrôlent alors depuis son navigateur. *Réglages › Téléphone* liste les t
 de les retirer.
 
 - Le téléphone et l'ordinateur doivent être sur le même réseau, par exemple le Wi-Fi de la maison.
+- Un téléphone reste associé quand DeezRust ou l'ordinateur redémarre, et après une mise à jour.
+  Si la box donne une autre adresse à l'ordinateur, la plupart des téléphones le retrouvent par son
+  nom ; sinon, scannez le nouveau code.
+- **iPhone** : ajoutez la télécommande à l'écran d'accueil (Partager › *Sur l'écran d'accueil*), puis
+  ouvrez l'icône dans les dix minutes. Sans icône, l'iPhone oublie la télécommande après une semaine
+  sans visite. Si l'icône affiche un numéro, rouvrez la télécommande dans le navigateur, et acceptez-le.
 - **Pare-feu Windows** : la première fois, Windows demande s'il faut autoriser DeezRust sur le réseau.
   Acceptez pour les réseaux privés. En cas de refus, cochez DeezRust dans *Sécurité Windows ›
   Pare-feu et protection réseau › Autoriser une application via le pare-feu*. Le Wi-Fi de chez vous doit être un
   « Réseau privé » dans *Paramètres › Réseau et Internet › Wi-Fi › Propriétés*.
 - **Pare-feu Linux** : s'il y en a un, ouvrez le port 47800 (TCP), avec `sudo ufw allow 47800/tcp`
   ou `sudo firewall-cmd --permanent --add-port=47800/tcp && sudo firewall-cmd --reload`.
+  Pour que les téléphones retrouvent l'ordinateur par son nom, ouvrez aussi le port 5353 (UDP).
 - Désactivée au départ, la télécommande n'ouvre alors aucun port. Ne l'activez pas sur un Wi-Fi
   public : la connexion entre le téléphone et l'ordinateur n'est pas chiffrée.
 

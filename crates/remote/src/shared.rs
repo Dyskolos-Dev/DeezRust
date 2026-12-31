@@ -1,9 +1,10 @@
 //! What the server and its connections have in common.
 use crate::api::{Language, Request, State};
 use crate::devices::Devices;
+use crate::joining::Joining;
 use crate::limits::Limits;
 use crate::wire::Shown;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 
@@ -11,7 +12,10 @@ pub struct Shared {
     pub computer: String,
     pub shown: watch::Sender<Shown>,
     pub devices: Devices,
+    pub joining: Joining,
     pub limits: Arc<Limits>,
+    /// Our name on the network and the port, as in an address: set once we answer for it.
+    host: OnceLock<String>,
     requests: mpsc::UnboundedSender<Request>,
 }
 
@@ -31,9 +35,21 @@ impl Shared {
             computer,
             shown: watch::Sender::new(shown),
             devices,
+            joining: Joining::default(),
             limits: Arc::default(),
+            host: OnceLock::new(),
             requests,
         }
+    }
+
+    /// The name the web app can also be opened at, if any. The only one: any other would be one
+    /// that someone else's DNS points at us (DNS rebinding).
+    pub fn host(&self) -> Option<&str> {
+        self.host.get().map(String::as_str)
+    }
+
+    pub fn answers_for(&self, host: String) {
+        let _ = self.host.set(host);
     }
 
     pub fn language(&self) -> Language {

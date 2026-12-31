@@ -60,7 +60,7 @@ pub async fn serve(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     if let Some(upgrade) = upgrade {
         if let Ok(connection) = upgrade.connection.await {
             let connection = TokioIo::new(connection);
-            session::run(connection, peer.ip(), &upgrade.user_agent, shared).await;
+            session::run(connection, peer.ip(), local, &upgrade.user_agent, shared).await;
         }
     }
 }
@@ -72,20 +72,21 @@ fn answer(
     shared: &Shared,
     upgrade: &Mutex<Option<Upgrade>>,
 ) -> Reply {
-    if let Err(status) = check_origin(&request, local) {
-        return empty(status, local);
+    let policy = &policy(local, shared.host());
+    if let Err(status) = check_origin(&request, local, shared.host()) {
+        return empty(status, policy);
     }
     if !shared.limits.request(peer.ip(), Instant::now()) {
-        return empty(StatusCode::TOO_MANY_REQUESTS, local);
+        return empty(StatusCode::TOO_MANY_REQUESTS, policy);
     }
     if request.method() != Method::GET && request.method() != Method::HEAD {
-        return empty(StatusCode::METHOD_NOT_ALLOWED, local);
+        return empty(StatusCode::METHOD_NOT_ALLOWED, policy);
     }
     if request.uri().path() == "/ws" {
         let Some(key) = websocket_key(&request) else {
-            return empty(StatusCode::BAD_REQUEST, local);
+            return empty(StatusCode::BAD_REQUEST, policy);
         };
-        let mut reply = empty(StatusCode::SWITCHING_PROTOCOLS, local);
+        let mut reply = empty(StatusCode::SWITCHING_PROTOCOLS, policy);
         let headers = reply.headers_mut();
         headers.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
         headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
@@ -98,22 +99,49 @@ fn answer(
         });
         return reply;
     }
-    file(&request, local, shared.language())
+    // Only who knows the name gets here: a page of the internet cannot tell that we exist.
+    if request.uri().path() == HERE && one(request.headers(), header::HOST) == shared.host() {
+        let mut reply = picture(HERE_PICTURE.into(), policy);
+        let headers = reply.headers_mut();
+        let anyone = HeaderValue::from_static("cross-origin");
+        headers.insert("cross-origin-resource-policy", anyone);
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return reply;
+    }
+    file(&request, policy, shared.language())
 }
+
+/// Shows that our name leads here: the web app, opened at our address, loads it by the name. A
+/// picture because its size is all that a page may read of what comes from elsewhere: no other
+/// site is let in for it (`web/link.js` knows its size).
+const HERE: &str = "/here.svg";
+const HERE_PICTURE: &str =
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="47" height="80" viewBox="0 0 47 80"/>"#;
 
 /// Refuses what our own page would not have sent: another site using the phone's or this
 /// computer's browser to reach us.
-fn check_origin<T>(request: &Request<T>, local: SocketAddr) -> Result<(), StatusCode> {
+///
+/// We go by our address and by `name`, exactly. Any other name is one that someone else's DNS
+/// points at us (DNS rebinding).
+fn check_origin<T>(
+    request: &Request<T>,
+    local: SocketAddr,
+    name: Option<&str>,
+) -> Result<(), StatusCode> {
     // Only proxies are asked for whole URLs.
     if request.uri().authority().is_some() {
         return Err(StatusCode::MISDIRECTED_REQUEST);
     }
     let headers = request.headers();
-    let host = one(headers, header::HOST).filter(|host| net::is_own_host(host, local));
+    let ours = |host: &&str| net::is_own_address(host, local) || Some(*host) == name;
+    let host = one(headers, header::HOST).filter(ours);
     let host = host.ok_or(StatusCode::MISDIRECTED_REQUEST)?;
-    let origin_needed = request.uri().path() == "/ws" || headers.contains_key(header::ORIGIN);
+    let websocket = request.uri().path() == "/ws";
+    let origin_needed = websocket || headers.contains_key(header::ORIGIN);
     let origin = one(headers, header::ORIGIN).and_then(|o| o.strip_prefix("http://"));
-    if origin_needed && origin != Some(host) {
+    // The web app opened by our name falls back on the address when the name fails.
+    let own_page = origin == Some(host) || (websocket && origin.is_some() && origin == name);
+    if origin_needed && !own_page {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(())
@@ -143,24 +171,28 @@ fn websocket_key<T>(request: &Request<T>) -> Option<HeaderValue> {
     HeaderValue::from_str(&derive_accept_key(key.as_bytes())).ok()
 }
 
-fn file(request: &Request<Incoming>, local: SocketAddr, language: Language) -> Reply {
+fn picture(drawn: String, policy: &str) -> Reply {
+    let mut reply = empty(StatusCode::OK, policy);
+    *reply.body_mut() = Full::new(drawn.into());
+    let kind = HeaderValue::from_static("image/svg+xml");
+    reply.headers_mut().insert(header::CONTENT_TYPE, kind);
+    reply
+}
+
+fn file(request: &Request<Incoming>, policy: &str, language: Language) -> Reply {
     let path = request.uri().path();
     if let Some(drawn) = assets::draw(path) {
-        let mut reply = empty(StatusCode::OK, local);
-        *reply.body_mut() = Full::new(drawn.into());
-        let kind = HeaderValue::from_static("image/svg+xml");
-        reply.headers_mut().insert(header::CONTENT_TYPE, kind);
-        return reply;
+        return picture(drawn, policy);
     }
     let Some(asset) = assets::find(path) else {
-        return empty(StatusCode::NOT_FOUND, local);
+        return empty(StatusCode::NOT_FOUND, policy);
     };
     let tag = format!("\"{}-{}\"", *BUILD, crate::wire::language(language));
     let known = one(request.headers(), header::IF_NONE_MATCH) == Some(&tag);
     let mut reply = if known {
-        empty(StatusCode::NOT_MODIFIED, local)
+        empty(StatusCode::NOT_MODIFIED, policy)
     } else {
-        let mut reply = empty(StatusCode::OK, local);
+        let mut reply = empty(StatusCode::OK, policy);
         *reply.body_mut() = Full::new(asset.content(language));
         reply
     };
@@ -172,19 +204,26 @@ fn file(request: &Request<Incoming>, local: SocketAddr, language: Language) -> R
     reply
 }
 
+/// What our pages may do. The covers come from Deezer; nothing else leaves this server, and no
+/// other page may show it. Older Safaris do not take 'self' for the WebSocket.
+fn policy(local: SocketAddr, name: Option<&str>) -> String {
+    let (picture, socket) = match name {
+        Some(name) => (format!(" http://{name}"), format!(" ws://{name}")),
+        None => Default::default(),
+    };
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
+         img-src 'self' https://*.dzcdn.net{picture}; connect-src 'self' ws://{local}{socket}; \
+         manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
+
 /// An answer without a body, with the headers that every answer has.
-fn empty(status: StatusCode, local: SocketAddr) -> Reply {
+fn empty(status: StatusCode, policy: &str) -> Reply {
     let mut reply = Response::new(Full::default());
     *reply.status_mut() = status;
-    // The covers come from Deezer; nothing else leaves this server, and no other page may show
-    // it. Older Safaris do not take 'self' for the WebSocket.
-    let policy = format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; \
-         img-src 'self' https://*.dzcdn.net; connect-src 'self' ws://{local}; \
-         manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    );
     let headers = reply.headers_mut();
-    if let Ok(policy) = HeaderValue::from_str(&policy) {
+    if let Ok(policy) = HeaderValue::from_str(policy) {
         headers.insert(header::CONTENT_SECURITY_POLICY, policy);
     }
     let fixed = [

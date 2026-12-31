@@ -5,6 +5,7 @@ use crate::devices::Proof;
 use dz_core::{Album, Artist, ArtistRef, Id, Picture, Playlist, Track};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,9 @@ pub enum First {
         proof: String,
         before: Option<Proof>,
     },
+    /// An icon of the home screen without a code asks to join the phone it is on. `key`: its half
+    /// of what we will have in common.
+    Ask { key: String },
 }
 
 /// What a phone that came in may say.
@@ -43,8 +47,15 @@ enum Message {
     Ping,
     /// A code to open the web app from the home screen.
     Home,
+    /// A code to open the web app at our name.
+    Move,
     /// The phone wants to be forgotten.
     Forget,
+    /// What the person says of an icon that asks to join.
+    Join {
+        id: String,
+        yes: bool,
+    },
     Play,
     Pause,
     Toggle,
@@ -108,7 +119,9 @@ enum Message {
 pub enum Wanted {
     Pong,
     Home,
+    Move,
     Forget,
+    Join { id: String, yes: bool },
     Command(Command),
     Query(u32, Query),
 }
@@ -160,7 +173,9 @@ pub fn read(text: &str) -> Option<Wanted> {
     let command = match serde_json::from_str(text).ok()? {
         Message::Ping => return Some(Wanted::Pong),
         Message::Home => return Some(Wanted::Home),
+        Message::Move => return Some(Wanted::Move),
         Message::Forget => return Some(Wanted::Forget),
+        Message::Join { id, yes } => return Some(Wanted::Join { id, yes }),
         Message::Search { id, text } => {
             let text = text.trim();
             if text.is_empty() || text.chars().count() > LONGEST_SEARCH {
@@ -303,8 +318,9 @@ impl Card {
     }
 }
 
-pub fn challenge(nonce: &str) -> String {
-    json!({"t": "challenge", "nonce": nonce}).to_string()
+/// `build` this early: a page from before an update is loaded again whatever it would say next.
+pub fn challenge(nonce: &str, build: &str) -> String {
+    json!({"t": "challenge", "nonce": nonce, "build": build}).to_string()
 }
 
 pub fn paired(device: &str, hidden_secret: &str) -> String {
@@ -327,8 +343,17 @@ pub fn refused(why: Refusal) -> String {
     json!({"t": "refused", "why": why}).to_string()
 }
 
-pub fn welcome(computer: &str, build: &str) -> String {
-    json!({"t": "welcome", "computer": short(computer), "build": build}).to_string()
+/// `host`: our name on the network, if we answer for one; `address`: where the phone reached us.
+/// Both as a browser writes them, with the port.
+pub fn welcome(computer: &str, build: &str, host: Option<&str>, address: SocketAddr) -> String {
+    json!({
+        "t": "welcome",
+        "computer": short(computer),
+        "build": build,
+        "host": host,
+        "address": address.to_string(),
+    })
+    .to_string()
 }
 
 /// `code` is hidden: see [`crate::crypto::hide`].
@@ -336,6 +361,29 @@ pub fn home(nonce: &str, code: &str) -> String {
     json!({"t": "home", "nonce": nonce, "code": code}).to_string()
 }
 
+/// The same, to open the web app at our name.
+pub fn moving(nonce: &str, code: &str) -> String {
+    json!({"t": "move", "nonce": nonce, "code": code}).to_string()
+}
+
+/// To the icon that asks: our half. Both sides then know the number to show.
+pub fn asked(key: &str) -> String {
+    json!({"t": "asked", "key": key}).to_string()
+}
+
+/// To the icon that was accepted: a code, hidden under what we have in common.
+pub fn accepted(nonce: &str, code: &str) -> String {
+    json!({"t": "accepted", "nonce": nonce, "code": code}).to_string()
+}
+
+/// To the phone the icon is on: it asks, and shows the number hidden here.
+pub fn join(id: &str, nonce: &str, number: &str) -> String {
+    json!({"t": "join", "id": id, "nonce": nonce, "number": number}).to_string()
+}
+
+/// Nothing asks any more.
+pub const NO_JOIN: &str = r#"{"t":"join"}"#;
+pub const DECLINED: &str = r#"{"t":"declined"}"#;
 pub const PONG: &str = r#"{"t":"pong"}"#;
 pub const REMOVED: &str = r#"{"t":"removed"}"#;
 
@@ -723,6 +771,7 @@ mod tests {
             (r#"{"t":"volume","value":1e99}"#, None),
             (r#"{"t":"remove","index":0,"track":"x"}"#, None),
             (r#"{"t":"hello","device":"a","proof":"b"}"#, None),
+            (r#"{"t":"move"}"#, Some(Wanted::Move)),
             (r#"{"t":"quit"}"#, None),
             ("", None),
         ];

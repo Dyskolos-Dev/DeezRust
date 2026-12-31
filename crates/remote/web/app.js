@@ -11,11 +11,10 @@ const sheet = $('#sheet');
 const scrim = $('#scrim');
 const gate = $('#gate');
 const banner = $('#banner');
-const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
 
 // An iPhone takes the start_url of a manifest for its icon, where the code for the new icon could
 // not go: it only gets the meta tags.
-if (!isApple) document.head.append(h('link', { rel: 'manifest', href: '/manifest.json' }));
+if (!link.isApple) document.head.append(h('link', { rel: 'manifest', href: '/manifest.json' }));
 
 // Colours
 
@@ -146,21 +145,99 @@ function askForget() {
 }
 
 function install() {
-  // An iPhone gives its icons a storage of their own, without our secret: the icon is made with a
-  // code in its address, that pairs it when it opens for the first time.
-  if (isApple) {
-    link.send({ t: 'home' });
-    onSheetClosed = () => history.replaceState(history.state, '', '/');
-  }
   openSheet(t('install'), h('h2', { text: t('install') }), h('p', { class: 'about', text: t('installText') }),
-    h('ol', { class: 'steps' }, t(isApple ? 'installIos' : 'installOther').map((text) => h('li', { text }))),
-    isApple && h('p', { class: 'about', text: t('installIosNote') }),
+    h('ol', { class: 'steps' }, t(link.isApple ? 'installIos' : 'installOther').map((text) => h('li', { text }))),
+    link.isApple && h('p', { class: 'about', text: t('installIosNote') }),
     h('div', { class: 'buttons' }, h('button', { class: 'pill quiet', text: t('close'), onclick: closeSheet })));
+}
+
+/** The number to compare, in two halves: easier to keep in mind from one screen to the other. */
+const bigNumber = (digits) => h('div', { class: 'number', 'aria-label': digits }, h('span', { text: digits.slice(0, 2) }), h('span', { text: digits.slice(2) }));
+
+let joining = false;
+/** The question came before there was an app to ask it in. */
+let early = null;
+
+/** The icon of this phone's home screen asks to join; null when it no longer does. */
+function askJoin(id, digits) {
+  early = id && !built ? [id, digits] : null;
+  if (early) return;
+  if (!id) { if (joining) closeSheet(); return; }
+  const answer = (yes) => () => {
+    knock();
+    const sent = link.answerJoin(id, yes);
+    closeSheet();
+    if (sent && yes) toast(t('joined'));
+  };
+  openSheet(t('joinAsk'), h('h2', { text: t('joinAsk') }), h('p', { class: 'about', text: t('joinText') }), bigNumber(digits),
+    h('div', { class: 'buttons' },
+      h('button', { class: 'pill quiet', text: t('joinNo'), onclick: answer(false) }),
+      h('button', { class: 'pill', text: t('joinYes'), onclick: answer(true) })));
+  joining = true;
+  onSheetClosed = () => { joining = false; };
+}
+
+// The finger
+
+let touched = -Infinity;
+for (const name of ['pointerdown', 'pointermove', 'keydown']) {
+  addEventListener(name, () => { touched = performance.now(); }, { capture: true, passive: true });
+}
+
+/** Waits for a moment when nothing would be cut short; false when none comes in `patience` ms. */
+async function quiet(patience = 8000) {
+  const end = performance.now() + patience;
+  while (performance.now() < end) {
+    const busy = performance.now() - touched < 1500 || sheetPanel.isOpen || document.visibilityState !== 'visible';
+    if (!busy && link.status === 'on') return true;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return false;
+}
+
+/** Goes to `url` without a trace of this page: the back button must not bring it back. */
+async function leave(url) {
+  if (guarded) {
+    guarded = false;
+    ignored += 1;
+    const gone = new Promise((resolve) => { addEventListener('popstate', resolve, { once: true }); setTimeout(resolve, 500); });
+    history.back();
+    await gone;
+  }
+  location.replace(url);
+}
+
+const SUGGESTED = 'deezrust.home';
+let suggestion = 0;
+
+/**
+ * An iPhone forgets what a site keeps after a week without a visit, our secret included; not
+ * for the icons of its home screen. Said once, when the person is not doing anything.
+ */
+function suggestHome() {
+  clearTimeout(suggestion);
+  if (!link.isApple || link.atHome) return;
+  suggestion = setTimeout(async () => {
+    try {
+      if (localStorage.getItem(SUGGESTED) || !await quiet(120_000)) return;
+      localStorage.setItem(SUGGESTED, 'yes');
+    } catch {
+      return;
+    }
+    openSheet(t('keepTitle'), h('h2', { text: t('keepTitle') }), h('p', { class: 'about', text: t('keepText') }),
+      h('div', { class: 'buttons' },
+        h('button', { class: 'pill quiet', text: t('later'), onclick: closeSheet }),
+        h('button', { class: 'pill', text: t('showHow'), onclick: install })));
+  }, 20_000);
 }
 
 // Before the app: pairing, waiting, and what went wrong
 
 let gateShown = 'splash';
+/** Loaded once, while DeezRust is there: it is mostly shown when it no longer is. */
+const logo = h('img', { src: '/icon.svg', alt: '' });
+/** The number on the gate, if it shows one. */
+let numberShown = '';
 
 function scene(glyph, trying) {
   return h('div', { class: `scene${trying ? ' trying' : ''}`, 'aria-hidden': 'true' },
@@ -182,22 +259,25 @@ function codeForm() {
 
 const GATES = {
   pairing: () => [scene('glyph', true), h('h1', { text: t('pairing') }), h('p', { text: t('pairingText') })],
-  unpaired: () => (link.atHome
-    ? [scene('unpaired'), h('h1', { text: t('homeUnpaired') }), h('p', { text: t('homeUnpairedText') })]
-    : [scene('scan'), h('h1', { text: t('unpaired') }), h('p', { text: t('unpairedText') })]),
+  unpaired: () => [scene('scan'), h('h1', { text: t('unpaired') }), h('p', { text: t('unpairedText') })],
+  joining: () => [scene('unpaired', true), h('h1', { text: t('homeUnpaired') }), h('p', { text: t('homeUnpairedText') }), bigNumber(link.number),
+    h('ol', { class: 'steps' }, t('homeSteps').map((text) => h('li', { text }))),
+    h('p', { class: 'small', text: t('homeUnpairedNote') })],
+  declined: () => [scene('unpaired'), h('h1', { text: t('declined') }), h('p', { text: t('declinedText') })],
   code: () => [scene('expired'), h('h1', { text: t('badCode') }), h('p', { text: t('badCodeText') })],
   removed: () => [scene('unpaired'), h('h1', { text: t('removedTitle') }), h('p', { text: t('removedText') })],
   busy: () => [scene('wait'), h('h1', { text: t('busy') }), h('p', { text: t('busyText') })],
   unreachable: () => [scene('unreachable', true), h('h1', { text: t('unreachable') }), h('p', { text: t('unreachableText') }),
     h('ul', { class: 'checks' }, ['computer', 'open', 'wifi'].map((name, i) => h('li', {}, icon(name), h('span', { text: t('checks')[i] })))),
-    h('p', { class: 'small', text: t('unreachableNote') })],
+    h('p', { class: 'small', text: t(link.byName ? 'nameUnreachableNote' : link.atHome ? 'homeUnreachableNote' : 'unreachableNote') })],
   signedOut: () => [scene('account'), h('h1', { text: t('signedOut') }), h('p', { text: t('signedOutText') })],
 };
 
 /** Shows the screen `name` over everything; null for the app itself. */
 function showGate(name) {
-  if (name === gateShown) return;
+  if (name === gateShown && (name !== 'joining' || link.number === numberShown)) return;
   const before = gateShown;
+  numberShown = link.number;
   gateShown = name;
   app.hidden = name !== null && !isKnown();
   if (!name) {
@@ -213,12 +293,14 @@ function showGate(name) {
   if (name === 'splash') return;
   const foot = h('div', { class: 'foot' });
   if (name === 'unreachable') foot.append(h('button', { class: 'pill', text: t('retry'), onclick() { knock(); link.retryNow(); } }));
-  if (['unpaired', 'code', 'removed'].includes(name)) {
+  const isIcon = link.isApple && link.atHome;
+  if (name === 'declined' || (name === 'removed' && isIcon)) foot.append(h('button', { class: 'pill', text: t(name === 'declined' ? 'askAgain' : 'linkIcon'), onclick() { knock(); link.askToJoin(); } }));
+  if (['unpaired', 'code', 'removed', 'joining', 'declined'].includes(name)) {
     const button = h('button', { class: 'text-button', text: t('haveCode'), onclick() { foot.replaceChildren(codeForm()); foot.querySelector('input').focus(); } });
     foot.append(button);
   }
   const middle = h('div', { class: 'middle' }, GATES[name]());
-  gate.replaceChildren(h('div', { class: 'brand' }, h('img', { src: '/icon.svg', alt: '' }), h('span', { class: 'wordmark', text: 'DeezRust' })), middle, foot);
+  gate.replaceChildren(h('div', { class: 'brand' }, logo, h('span', { class: 'wordmark', text: 'DeezRust' })), middle, foot);
   if (before !== null) middle.animate?.([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: 420, easing: 'ease-out' });
 }
 
@@ -238,7 +320,7 @@ function follows() {
   document.body.classList.toggle('lost', status === 'lost' && gone > 900);
   let news = null;
   let name = null;
-  if (['unpaired', 'code', 'removed', 'busy'].includes(status)) name = status;
+  if (['unpaired', 'code', 'removed', 'busy', 'joining', 'declined'].includes(status)) name = status;
   else if (lost && gone > 7000) name = 'unreachable';
   else if (status === 'pairing') name = 'pairing';
   else if (!isKnown()) name = 'splash';
@@ -297,6 +379,7 @@ function render() {
   player.render(accent);
   browse.render(player.isOpen());
   follows();
+  if (early) askJoin(...early);
 }
 
 watch(render);
@@ -309,7 +392,10 @@ link.start({
     follows();
   },
   state: (message) => document.fonts.ready.then(() => receive(message)),
-  home(code) { if (sheetPanel.isOpen) history.replaceState(history.state, '', `/#home.${code}`); },
+  quiet,
+  leave,
+  settled: suggestHome,
+  join: askJoin,
 });
 follows();
 
