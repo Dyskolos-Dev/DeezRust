@@ -227,6 +227,8 @@ async fn accept(listener: Arc<Listener>, shared: Arc<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypto;
+    use crate::devices::Purpose;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
 
@@ -236,6 +238,65 @@ mod tests {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
         answer
+    }
+
+    /// Two computers of one person, on one network.
+    #[tokio::test]
+    async fn each_computer_has_a_name_that_the_other_refuses() {
+        let start = |computer: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let config = Config {
+                port: 0,
+                devices_file: dir.path().join("phones.json"),
+                computer: computer.into(),
+                language: Language::English,
+            };
+            async move { (Server::start(config).await.unwrap(), dir) }
+        };
+        let ((one, _requests), dir) = start("DYSKOPC").await;
+        let ((other, _other_requests), _dir) = start("DyskoROG").await;
+        let name = |server: &Server| server.shared.devices.host().unwrap();
+        let (ours, theirs) = (name(&one), name(&other));
+        assert_ne!(ours, theirs);
+        // Both answer for their name. The router gives one the address that the other had: the
+        // phone that comes by a name, or by the address from the page at that name, gets nothing.
+        let port = other.port;
+        other.shared.answers_for(net::host(&theirs, port));
+        let page = format!("{ours}:{port}");
+        for (host, origin, status) in [
+            (page.clone(), page.clone(), "421"),
+            (format!("127.0.0.1:{port}"), page, "403"),
+        ] {
+            let headers = format!("Host: {host}\r\nOrigin: http://{origin}\r\n");
+            let request = format!("GET /ws HTTP/1.1\r\nConnection: close\r\n{headers}\r\n");
+            let answer = ask(port, &request).await;
+            assert!(
+                answer.starts_with(&format!("HTTP/1.1 {status}")),
+                "{answer}"
+            );
+        }
+        // The code of a move is only known to the computer that gave it.
+        let here = Ipv4Addr::LOCALHOST.into();
+        let (code, _) = one.shared.devices.invite(Instant::now()).unwrap();
+        let nonce = [7; 32];
+        let proof = crypto::hex(&crypto::sign(code.as_bytes(), "pair", &nonce));
+        let pair = |server: &Server| {
+            let devices = &server.shared.devices;
+            let paired = devices.pair(&proof, &nonce, "", None, here, Instant::now());
+            paired.unwrap().map(|paired| paired.admitted.device)
+        };
+        assert!(pair(&other).is_none());
+        let device = pair(&one).unwrap();
+        let home = Purpose::Name(device);
+        let code = one.shared.devices.invite_again(home, here, Instant::now());
+        let proof = crypto::hex(&crypto::sign(code.unwrap().as_bytes(), "pair", &nonce));
+        let now = Instant::now();
+        let taken = (other.shared.devices).pair(&proof, &nonce, "", None, here, now);
+        assert!(taken.unwrap().is_none());
+        // The name is kept with the phones.
+        drop(one);
+        let again = crate::devices::Devices::load(dir.path().join("phones.json"));
+        assert_eq!(again.host(), Some(ours));
     }
 
     /// Everything but the answers on port 5353, which would depend on the network.

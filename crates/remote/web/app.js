@@ -145,6 +145,8 @@ function askForget() {
 }
 
 function install() {
+  // The ten minutes start here.
+  link.offerAgain();
   openSheet(t('install'), h('h2', { text: t('install') }), h('p', { class: 'about', text: t('installText') }),
     h('ol', { class: 'steps' }, t(link.isApple ? 'installIos' : 'installOther').map((text) => h('li', { text }))),
     link.isApple && h('p', { class: 'about', text: t('installIosNote') }),
@@ -254,7 +256,7 @@ function codeForm() {
     if (code) link.pairWith(code);
     else wrong.textContent = t('codeWrong');
   };
-  return h('form', { onsubmit: submit }, h('label', {}, t('codeLabel'), input), wrong, h('button', { class: 'pill', text: t('connect') }));
+  return h('form', { onsubmit: submit }, h('label', {}, t('codeLabel'), input), wrong, h('button', { type: 'submit', class: 'pill', text: t('connect') }));
 }
 
 const GATES = {

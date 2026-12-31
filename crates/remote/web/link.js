@@ -114,6 +114,9 @@ function offer(oldest) {
   if (status === 'on' && (!offered || Date.now() - offered.at > oldest)) send({ t: 'home' });
 }
 
+/** A new code in the address, whatever the age of the one it holds. */
+export const offerAgain = () => offer(-1);
+
 function showOffer() {
   const hash = offered ? `#home.${offered.code}` : '';
   if (isApple && !atHome && location.hash !== hash) history.replaceState(history.state, '', `/${hash}`);
@@ -193,7 +196,7 @@ export function pairWith(typed) {
 }
 
 function check() {
-  if (status === 'on') { offer(60_000); return ping(2000); }
+  if (status === 'on') { offer(10_000); return ping(2000); }
   // It may have been asleep: only a new connection tells.
   if (status === 'joining') return retryNow();
   // An icon of an Android phone has the storage of the browser, where a code may have been scanned.
@@ -323,7 +326,7 @@ function receive(message) {
       if (address === undefined) address = message.address;
       else if (address !== message.address) address = null;
       become('on');
-      offer(60_000);
+      offer(10_000);
       move(message.host);
       break;
     case 'removed':
