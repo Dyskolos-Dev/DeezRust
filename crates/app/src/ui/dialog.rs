@@ -83,6 +83,11 @@ fn send(msg: PlaylistMsg) -> Message {
 /// The dialog over a dimmed window; a click outside closes it.
 pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
     let pal = cx.pal;
+    if matches!(dialog, Dialog::Phone) {
+        if let Some(large) = pairing::party::large(app, cx) {
+            return large;
+        }
+    }
     let (title, body) = match dialog {
         Dialog::PickPlaylist(tracks) => {
             (cx.t("playlist.add_title"), add_to_playlist(app, cx, tracks))
@@ -100,7 +105,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
         Dialog::Delete { title, busy, .. } => (cx.t("playlist.delete"), delete(cx, title, *busy)),
         Dialog::ResetLook => (cx.t("settings.reset_look"), reset_look(cx)),
         Dialog::ClearStats => (cx.t("settings.privacy.clear"), clear_stats(cx)),
-        Dialog::Phone => (cx.t("remote.title"), pairing::view(app, cx)),
+        Dialog::Phone => (pairing::title(app, cx), pairing::view(app, cx)),
         Dialog::Licences => (cx.t("about.licences"), licences(cx)),
     };
     let width = match dialog {

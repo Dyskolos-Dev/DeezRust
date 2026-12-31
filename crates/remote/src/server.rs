@@ -131,6 +131,33 @@ impl Server {
         }
     }
 
+    /// Starts a party, if none goes on: its guests may add tracks to the queue, and nothing else.
+    /// False when that failed. [`Request::Party`] tells how it goes.
+    pub fn start_party(&self) -> bool {
+        self.shared.start_party()
+    }
+
+    /// Ends the party: every guest is disconnected, and cannot come back.
+    pub fn end_party(&self) {
+        self.shared.end_party();
+    }
+
+    pub fn party(&self) -> Option<Party> {
+        self.shared.parties.party()
+    }
+
+    /// What the QR code of the guests holds: the same for all of them, as long as the party goes
+    /// on. None without a party.
+    pub fn party_url(&self, address: &Address) -> Option<String> {
+        let (_, code) = self.shared.parties.code()?;
+        Some(net::party_url(net::host(address.ip, self.port), &code))
+    }
+
+    /// Sends a guest away for the rest of the party.
+    pub fn send_away(&self, guest: &str) {
+        self.shared.send_away(guest);
+    }
+
     pub fn set_language(&self, language: Language) {
         self.shared.shown.send_if_modified(|shown| {
             let changed = shown.language != language;
@@ -146,6 +173,7 @@ impl Drop for Server {
         // The connections belong to one of these, and end with it.
         self.tasks.iter().for_each(AbortHandle::abort);
         self.shared.devices.close();
+        self.shared.parties.end();
         tracing::info!("the phone remote is off");
     }
 }

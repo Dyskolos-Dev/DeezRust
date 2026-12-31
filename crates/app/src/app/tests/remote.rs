@@ -1,4 +1,6 @@
 //! The phone remote, on a server of the tests' own: no port, no network.
+mod party;
+
 use super::*;
 use crate::app::remote::{Link, Problem, Slot, Started, Status};
 use crate::pages::settings::PORT_INPUT;
@@ -26,6 +28,9 @@ struct Told {
     devices: Vec<Device>,
     /// The next start fails so.
     refuse: Option<StartError>,
+    /// The parties started and ended.
+    parties: Vec<bool>,
+    sent_away: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -84,6 +89,19 @@ impl Link for FakeServer {
     }
     fn set_language(&self, language: dz_remote::Language) {
         self.fake.told().language = language;
+    }
+    fn start_party(&self) -> bool {
+        self.fake.told().parties.push(true);
+        true
+    }
+    fn end_party(&self) {
+        self.fake.told().parties.push(false);
+    }
+    fn party_url(&self, address: &Address) -> Option<String> {
+        Some(format!("http://{}:47800/soiree#party-code", address.ip))
+    }
+    fn send_away(&self, guest: &str) {
+        self.fake.told().sent_away.push(guest.into());
     }
 }
 
@@ -972,19 +990,30 @@ fn scanned(png: &std::path::Path) -> String {
     codes[0].decode().expect("it decodes").1
 }
 
-/// The dialog and the settings; the code is read back from the pictures.
-/// `DEEZRUST_SNAPSHOTS=<dir> cargo test -p deezrust the_phone_screens` keeps them.
-#[tokio::test]
-async fn the_phone_screens_draw_and_the_code_scans() {
-    let kept = std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from);
-    let temporary = tempfile::tempdir().unwrap();
-    let dir = kept.clone().unwrap_or_else(|| temporary.path().into());
-    let write = |app: &App, name: &str, size: Size| -> PathBuf {
+/// Pictures of the window, kept in the folder DEEZRUST_SNAPSHOTS if there is one.
+struct Pictures {
+    dir: PathBuf,
+    kept: bool,
+    _temporary: tempfile::TempDir,
+}
+
+impl Pictures {
+    fn new() -> Self {
+        let kept = std::env::var_os("DEEZRUST_SNAPSHOTS").map(PathBuf::from);
+        let temporary = tempfile::tempdir().unwrap();
+        Self {
+            kept: kept.is_some(),
+            dir: kept.unwrap_or_else(|| temporary.path().into()),
+            _temporary: temporary,
+        }
+    }
+
+    fn take(&self, app: &App, name: &str, size: Size) -> PathBuf {
         let window = app.main_window.unwrap();
         let mut ui = Simulator::with_size(theme::settings(), size, app.view(window));
         let snapshot = ui.snapshot(&app.theme(window)).expect("the view draws");
         // An older picture would be compared with this one, not replaced.
-        let files = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path());
+        let files = || files_of(&self.dir);
         let named = |p: &PathBuf| {
             let file = p.file_name().unwrap_or_default().to_string_lossy();
             file.starts_with(&format!("{name}-")) && file.ends_with(".png")
@@ -992,9 +1021,23 @@ async fn the_phone_screens_draw_and_the_code_scans() {
         for old in files().filter(named) {
             std::fs::remove_file(old).unwrap();
         }
-        snapshot.matches_image(dir.join(name)).expect("the PNG");
+        let path = self.dir.join(name);
+        snapshot.matches_image(path).expect("the PNG");
         files().find(named).expect("the PNG is there")
-    };
+    }
+}
+
+fn files_of(dir: &std::path::Path) -> impl Iterator<Item = PathBuf> {
+    let files = std::fs::read_dir(dir).unwrap();
+    files.flatten().map(|e| e.path())
+}
+
+/// The dialog and the settings; the code is read back from the pictures.
+/// `DEEZRUST_SNAPSHOTS=<dir> cargo test -p deezrust the_phone_screens` keeps them.
+#[tokio::test]
+async fn the_phone_screens_draw_and_the_code_scans() {
+    let pictures = Pictures::new();
+    let write = |app: &App, name: &str, size| pictures.take(app, name, size);
     let full = main_window_settings().size;
     let small = main_window_settings().min_size.unwrap();
     let looks = [
@@ -1021,7 +1064,7 @@ async fn the_phone_screens_draw_and_the_code_scans() {
         let mut app = logged_in(settings).await;
         let fake = with_fake(&mut app);
         send(&mut app, remote(RemoteMsg::Open)).await;
-        if kept.is_some() {
+        if pictures.kept {
             write(&app, &format!("{look}-offer"), size);
         }
         if size == small {
@@ -1033,7 +1076,7 @@ async fn the_phone_screens_draw_and_the_code_scans() {
         let invite = app.remote.invite.as_ref().unwrap();
         let shown = &invite.invitation.as_ref().ok().unwrap().url;
         assert_eq!(&scanned(&png), shown);
-        if kept.is_none() {
+        if !pictures.kept {
             continue;
         }
 

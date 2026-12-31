@@ -58,6 +58,23 @@ pub struct Device {
     pub connected: bool,
 }
 
+/// A party that goes on. Its guests may search, add tracks, and take back the ones they added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Party {
+    /// Tells one party from the next.
+    pub number: u64,
+    /// In the order they came, the ones who left included: they may come back.
+    pub guests: Vec<Guest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guest {
+    pub id: String,
+    /// The one they gave, cleaned and cut, or "Invité 3". No two guests have the same.
+    pub name: String,
+    pub connected: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Repeat {
     #[default]
@@ -81,6 +98,8 @@ pub struct State {
     pub repeat: Repeat,
     pub queue: Arc<Vec<Track>>,
     pub index: Option<usize>,
+    /// The entries of the queue that guests asked for: their index, and the id of the guest.
+    pub asked: Arc<Vec<(usize, String)>>,
     /// The accent the app shows now, as #RRGGBB.
     pub accent: String,
     /// An account is open: without one there is nothing to play.
@@ -229,6 +248,41 @@ pub enum Request {
     },
     /// The phones, after one was paired, came, left or was removed.
     Devices(Vec<Device>),
+    /// The party, after it started, a guest came or left, and None once it ended. Nothing a guest
+    /// asked before that is answered any more.
+    Party(Option<Party>),
+    Guest(GuestRequest),
+}
+
+/// All that a guest can ask. Dropping `reply` tells them that it failed.
+#[derive(Debug)]
+pub enum GuestRequest {
+    /// The tracks found; None when the search failed.
+    Search {
+        text: String,
+        reply: oneshot::Sender<Option<Vec<Track>>>,
+    },
+    /// A track that a guest was given in answer to a search: the app checks it.
+    Add {
+        guest: String,
+        track: Id,
+        /// Told once the state that shows it was published.
+        reply: oneshot::Sender<Added>,
+    },
+    /// One of their own, which was not played yet.
+    TakeBack {
+        guest: String,
+        track: Id,
+        reply: oneshot::Sender<bool>,
+    },
+}
+
+/// What became of a track that a guest wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Added {
+    Yes,
+    Refused(crate::turns::Refused),
+    Failed,
 }
 
 /// An address of this computer that a phone may reach.

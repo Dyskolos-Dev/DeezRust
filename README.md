@@ -17,7 +17,8 @@ Client Deezer de bureau pour Windows et Linux, moderne, écrit entièrement en R
   téléchargées suivent leurs changements sur Deezer. Sans réseau, DeezRust s'ouvre directement sur
   vos téléchargements, puis se reconnecte tout seul.
 - **Télécommande sur téléphone** : contrôlez DeezRust depuis le navigateur de votre téléphone, sans
-  rien y installer (voir [la télécommande](#télécommande-sur-téléphone)).
+  rien y installer (voir [la télécommande](#télécommande-sur-téléphone)). En **mode soirée**, vos
+  invités scannent un QR code et ajoutent des titres à la file, sans pouvoir toucher au reste.
 - **Discord** : le titre en cours s'affiche sur votre profil (voir
   [la configuration](#discord)).
 - **Windows** : touches multimédias, zone de notification, raccourcis globaux, mini-lecteur,
@@ -112,6 +113,13 @@ de les retirer.
 Dans *File d'attente*, tirez une ligne par sa poignée ≡ pour la déplacer, ou vers la gauche pour la
 retirer. Le bouton ⋯ permet de la lire ensuite ou en dernier, de la monter ou de la descendre ;
 ailleurs, il ajoute un titre, un album ou une playlist à la file.
+
+**Mode soirée** : depuis la même fenêtre, ou depuis votre téléphone associé, lancez une soirée et
+montrez son QR code à vos invités. Chacun donne un prénom, cherche des titres et les ajoute après
+celui qui passe, à tour de rôle, avec cinq titres en attente au plus. Ils voient la suite de la file,
+peuvent reprendre leurs propres titres, et rien d'autre. Vous voyez qui a ajouté quoi sur votre
+téléphone, et vous pouvez renvoyer quelqu'un. Terminer la soirée, ou fermer DeezRust, coupe l'accès
+de tout le monde ; la suivante aura un autre code.
 
 - Le téléphone et l'ordinateur doivent être sur le même réseau, par exemple le Wi-Fi de la maison.
 - Un téléphone reste associé quand DeezRust ou l'ordinateur redémarre, et après une mise à jour.

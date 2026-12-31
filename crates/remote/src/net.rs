@@ -57,6 +57,12 @@ pub fn host(name: impl std::fmt::Display, port: u16) -> String {
     }
 }
 
+/// Where the guests of a party go, at our address as [`host`] writes it. After the #: a browser
+/// keeps it for itself, no request and no log ever holds it.
+pub fn party_url(host: impl std::fmt::Display, code: &str) -> String {
+    format!("http://{host}{}#{code}", crate::assets::PARTY)
+}
+
 #[cfg(windows)]
 fn candidates() -> Vec<Candidate> {
     use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};

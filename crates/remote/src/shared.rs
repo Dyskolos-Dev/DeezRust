@@ -3,6 +3,7 @@ use crate::api::{Language, Request, State};
 use crate::devices::Devices;
 use crate::joining::Joining;
 use crate::limits::Limits;
+use crate::party::Parties;
 use crate::wire::Shown;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -13,6 +14,8 @@ pub struct Shared {
     pub shown: watch::Sender<Shown>,
     pub devices: Devices,
     pub joining: Joining,
+    /// In memory only: it ends with the server.
+    pub parties: Parties,
     pub limits: Arc<Limits>,
     /// Our name on the network and the port, as in an address: set once we answer for it.
     host: OnceLock<String>,
@@ -30,12 +33,14 @@ impl Shared {
             state: State::default(),
             at: Instant::now(),
             language,
+            party: None,
         };
         Self {
             computer,
             shown: watch::Sender::new(shown),
             devices,
             joining: Joining::default(),
+            parties: Parties::default(),
             limits: Arc::default(),
             host: OnceLock::new(),
             requests,
@@ -63,5 +68,50 @@ impl Shared {
 
     pub fn tell_devices(&self) {
         self.ask(Request::Devices(self.devices.list()));
+    }
+
+    /// Tells the phones, the guests and the app how the party is now.
+    pub fn tell_party(&self) {
+        self.shown.send_if_modified(|shown| {
+            // Read in here: two changes at once are told in their order.
+            let party = self.parties.party();
+            if shown.party == party {
+                return false;
+            }
+            shown.party.clone_from(&party);
+            self.ask(Request::Party(party))
+        });
+    }
+
+    /// Starts a party; the one that goes on, if any, stays. False when there is none.
+    pub fn start_party(&self) -> bool {
+        let started = match self.parties.start(Instant::now()) {
+            Ok(started) => started,
+            Err(error) => {
+                tracing::warn!(%error, "no party can start");
+                return false;
+            }
+        };
+        if started {
+            tracing::info!("a party started");
+            self.tell_party();
+        }
+        true
+    }
+
+    /// Ends the party: its guests are out at once.
+    pub fn end_party(&self) {
+        if self.parties.end() {
+            tracing::info!("the party ended");
+            self.tell_party();
+        }
+    }
+
+    pub fn send_away(&self, guest: &str) -> bool {
+        let gone = self.parties.send_away(guest);
+        if gone {
+            self.tell_party();
+        }
+        gone
     }
 }

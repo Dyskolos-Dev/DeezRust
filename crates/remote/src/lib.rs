@@ -41,6 +41,32 @@
 //!   network, or who answers to its name in its place (multicast DNS believes anyone). The secret
 //!   opens the remote and nothing else: what [`Command`] and [`Query`] hold is all that can be done
 //!   with it. Hence the advice not to use the remote in a public place.
+//!
+//! # The guests of a party
+//!
+//! [`Server::start_party`] makes a code that many phones use, for as long as the party goes on.
+//! They come in as guests, never as phones:
+//!
+//! - What a connection may ask is decided when it opens, by the proof it gave, and by nothing
+//!   that it says later. A guest's goes through a reader of its own, which knows four messages
+//!   (search, add a track, take back one's own, and a ping) and refuses everything else; it
+//!   never reaches the code that reads the orders of a phone. The state a guest gets is built
+//!   apart, field by field, from what their page shows: nothing of the library, the playlists,
+//!   the favourites, the volume, the account, the phones or this computer's name.
+//! - What a guest knows cannot pair a phone, join as an icon or come back as a phone: these look
+//!   in [`Config::devices_file`], where no guest ever is, and each proof is signed for one purpose.
+//! - The party, its code and its guests are only in memory. Ending it, or dropping the
+//!   [`Server`], closes their connections and forgets them all; the next one has another code.
+//! - Searches are counted for each guest, for each address and for the whole party; so are the
+//!   tracks added. There is a limit to the guests, to those at one address, and to their pages.
+//! - Whoever is given the code can come in, and pass it on: it is on a screen. Someone sent away
+//!   is out until the end of the party, by who they are and by their address: with another
+//!   address, they can come back as somebody else. Ending the party is what shuts everyone out.
+//! - Listening to the Wi-Fi shows what the guests see and do: the titles, their names, their
+//!   searches. It gives neither the code nor the secret of a guest, unless one has the code
+//!   already: a guest who listens while another one comes in can take their place, and add or take
+//!   back tracks in their name. Who can alter the traffic can do as above, but gets no more from a
+//!   guest than what a guest can do. An owner's phone gets the QR code hidden under its own secret.
 
 mod api;
 mod assets;
@@ -51,13 +77,16 @@ mod joining;
 mod limits;
 mod name;
 mod net;
+mod party;
 mod server;
 mod session;
 mod shared;
 mod store;
+mod turns;
 mod wire;
 
 pub use api::*;
 #[doc(hidden)]
 pub use assets::draw_pictures;
 pub use server::Server;
+pub use turns::{Asked, Refused, Turns, WAITING};

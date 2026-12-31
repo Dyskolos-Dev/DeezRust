@@ -592,3 +592,45 @@ body:not(.offline):has(#player[hidden]) #banner { top: auto; bottom: calc(var(--
 
 /* Over the shadow of the cover, which would grey them. */
 .hero h1, .hero p, .stage .info { position: relative; z-index: 2; }
+
+/* The party: on the phone of its owner, and on the page of the guests */
+.guest { flex: none; display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 45%; height: 20px; padding: 0 8px 0 6px; border-radius: 99px; background: rgb(255 255 255 / .1); color: var(--text); font-size: 12px; font-weight: 600; }
+.guest .icon { width: 12px; height: 12px; stroke-width: 2.5; color: var(--accent-text); }
+.guest.me { background: var(--accent); color: var(--on-accent); }
+.guest.me .icon { color: inherit; }
+.signed .guest { height: 24px; max-width: 100%; padding: 0 11px 0 8px; gap: 6px; font-size: 13px; background: rgb(255 255 255 / .16); }
+.signed .guest.me { background: var(--accent); }
+.chip .party { background: var(--accent); color: var(--on-accent); }
+
+.party-offer { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 14px; }
+.party-glyph { width: 84px; height: 84px; border-radius: 26px; display: grid; place-items: center; color: #fff; background: linear-gradient(140deg, #8B5CF6, #C026D3 55%, #FF4F1F); box-shadow: 0 14px 40px rgb(192 38 211 / .35); margin-bottom: 10px; }
+.party-glyph .icon { width: 40px; height: 40px; stroke-width: 1.75; }
+.party-offer .about { max-width: 24em; }
+/* The colours of the party: this code is not the one that pairs a phone. */
+.party-code { margin: 6px 20px 0; padding: 14px 16px 16px; border-radius: 22px; text-align: center; color: #fff; background: linear-gradient(140deg, #7C3AED, #C026D3 55%, #F0512B); }
+.party-code .label { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 700; font-size: 16px; }
+.party-code .label .icon { width: 19px; height: 19px; }
+.party-code .plate { margin: 12px auto 0; width: min(250px, 66vw, 38vh); aspect-ratio: 1; border-radius: 16px; overflow: hidden; background: #fff; display: grid; place-items: center; }
+.party-code .plate svg { width: 100%; height: 100%; display: block; fill: #0E0E10; }
+.party-code .plate .spinner { width: 28px; height: 28px; border-color: rgb(0 0 0 / .15); border-top-color: #0E0E10; }
+.party-code p { margin-top: 11px; font-size: 13px; font-weight: 600; line-height: 1.35; }
+.party-people .section-head { margin: 8px 24px 0; }
+#sheet .party-people h2 { padding: 0; font-size: 18px; }
+.party-people .count { margin-left: 8px; color: var(--muted); }
+.guests { max-height: 25vh; overflow: hidden auto; overscroll-behavior: contain; touch-action: pan-y; scrollbar-width: none; padding: 0 24px; }
+.guests li { display: flex; align-items: center; gap: 12px; height: 48px; font-weight: 600; }
+.guests li.nobody { color: var(--faint); font-weight: 400; }
+.guests li > .line { flex: 0 1 auto; }
+.guests li .text-button { margin-left: auto; flex: none; color: var(--muted); }
+.guests small { color: var(--faint); font-weight: 400; font-size: 13px; flex: none; }
+.guests .gone > .line, .guests .gone .initial { opacity: .5; }
+.guests .initial { width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center; background: rgb(255 255 255 / .1); font-weight: 700; font-size: 15px; }
+.pill.danger-text { color: var(--danger); }
+@media (orientation: landscape) and (max-height: 540px) {
+  #sheet:has(.party) { max-width: 700px; }
+  #sheet .party { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+  .party-code { margin-right: 0; padding: 10px 16px; }
+  .party-code .plate { width: min(210px, 50vh); margin-top: 8px; }
+  .guests { max-height: 36vh; }
+  .party-glyph { display: none; }
+}

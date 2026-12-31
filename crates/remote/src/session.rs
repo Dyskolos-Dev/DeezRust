@@ -1,12 +1,19 @@
 //! One phone, over its WebSocket: it proves who it is, then gets the state and gives orders.
-use crate::api::{Answer, Query, Request};
+//!
+//! What it proves decides of its role, here and once: a paired phone goes to [`converse`], a guest
+//! of the party to [`entertain`]. The two share nothing but the socket: a guest's messages are
+//! only ever read by [`wire::read_guest`], and never become a [`Wanted`].
+use crate::api::{Added, Answer, GuestRequest, Query, Request};
 use crate::assets::BUILD;
 use crate::crypto::{self, Bytes32};
 use crate::devices::{device_name, Admitted, Greeting, Purpose};
 use crate::joining::Outcome;
 use crate::limits::Bucket;
+use crate::net;
+use crate::party::{Entered, Leave};
 use crate::shared::Shared;
-use crate::wire::{self, First, Refusal, Told, Wanted};
+use crate::wire::{self, First, GuestTold, GuestWants, Refusal, Told, Wanted};
+use dz_core::Track;
 use futures_util::{SinkExt, StreamExt};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -40,6 +47,8 @@ const QUESTIONS: usize = 4;
 /// Orders whose outcome it waits for: more than a hand gives before the first one is done.
 const ORDERS: usize = 32;
 const PATIENCE: Duration = Duration::from_secs(30);
+/// What a guest asked and waits for.
+const GUEST_QUESTIONS: usize = 4;
 
 struct Phone<S> {
     socket: WebSocketStream<S>,
@@ -89,6 +98,26 @@ impl Drop for Presence {
     }
 }
 
+/// The same for a guest.
+struct Visit {
+    shared: Arc<Shared>,
+    page: u64,
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        self.shared.parties.leave(self.page);
+        self.shared.tell_party();
+    }
+}
+
+/// Who a phone proved to be, with what it must be told first.
+enum Introduced {
+    Phone(Admitted, Option<String>),
+    Guest(Entered, Option<String>),
+    Nobody,
+}
+
 /// `address`: ours, as the phone reached it.
 pub async fn run<S>(
     stream: S,
@@ -105,16 +134,27 @@ pub async fn run<S>(
     let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
     let allowed = Bucket::new(BURST, PER_SECOND, Instant::now());
     let mut phone = Phone { socket, allowed };
-    if let Ok(Some((admitted, news))) = introduce(&mut phone, peer, user_agent, &shared).await {
-        let _presence = Presence {
-            shared: shared.clone(),
-            connection: admitted.connection,
-        };
-        shared.tell_devices();
-        // Before the phone hears that it is paired: it must still be after a power cut.
-        let saving = shared.clone();
-        let _ = tokio::task::spawn_blocking(move || saving.devices.save()).await;
-        let _ = converse(&mut phone, admitted, (peer, address), news, &shared).await;
+    match introduce(&mut phone, peer, user_agent, &shared).await {
+        Ok(Introduced::Phone(admitted, news)) => {
+            let _presence = Presence {
+                shared: shared.clone(),
+                connection: admitted.connection,
+            };
+            shared.tell_devices();
+            // Before the phone hears that it is paired: it must still be after a power cut.
+            let saving = shared.clone();
+            let _ = tokio::task::spawn_blocking(move || saving.devices.save()).await;
+            let _ = converse(&mut phone, admitted, (peer, address), news, &shared).await;
+        }
+        Ok(Introduced::Guest(entered, news)) => {
+            let _visit = Visit {
+                shared: shared.clone(),
+                page: entered.page,
+            };
+            shared.tell_party();
+            let _ = entertain(&mut phone, entered, peer, news, &shared).await;
+        }
+        Ok(Introduced::Nobody) | Err(Over) => {}
     }
     // Said properly, and what was on its way is read: otherwise the system drops the connection
     // at once, and the phone never reads our last words.
@@ -126,16 +166,16 @@ pub async fn run<S>(
     let _ = timeout(GOODBYE, goodbye).await;
 }
 
-/// Lets the phone in, if it proves that it may, with what it must be told first.
+/// Lets the phone in, if it proves that it may.
 async fn introduce<S: AsyncRead + AsyncWrite + Unpin>(
     phone: &mut Phone<S>,
     peer: IpAddr,
     user_agent: &str,
     shared: &Shared,
-) -> Result<Option<(Admitted, Option<String>)>, Over> {
+) -> Result<Introduced, Over> {
     if !shared.limits.may_try(peer, Instant::now()) {
         phone.say(wire::refused(Refusal::Busy)).await?;
-        return Ok(None);
+        return Ok(Introduced::Nobody);
     }
     let nonce: Bytes32 = crypto::random().map_err(|_| Over)?;
     phone
@@ -152,10 +192,10 @@ async fn introduce<S: AsyncRead + AsyncWrite + Unpin>(
     let now = Instant::now();
     let refusal = match serde_json::from_str(&first).map_err(|_| Over)? {
         First::Hello { proof } => match shared.devices.hello(&proof, &nonce) {
-            Greeting::In(admitted) => return Ok(Some((admitted, None))),
+            Greeting::In(admitted) => return Ok(Introduced::Phone(admitted, None)),
             Greeting::Unknown => Refusal::Device,
             // Without a word: it comes back by itself, and will be known by then.
-            Greeting::NotNow => return Ok(None),
+            Greeting::NotNow => return Ok(Introduced::Nobody),
         },
         First::Pair { proof, before } => {
             let name = device_name(user_agent);
@@ -167,19 +207,38 @@ async fn introduce<S: AsyncRead + AsyncWrite + Unpin>(
                     shared.joining.done(peer);
                     let secret = crypto::hex(&paired.hidden_secret);
                     let news = wire::paired(&paired.admitted.device, &secret);
-                    return Ok(Some((paired.admitted, Some(news))));
+                    return Ok(Introduced::Phone(paired.admitted, Some(news)));
                 }
                 None => Refusal::Code,
             }
         }
         First::Ask { key } => {
             wait_for_a_yes(phone, peer, &key, shared).await?;
-            return Ok(None);
+            return Ok(Introduced::Nobody);
         }
+        First::Guest { proof, name } => {
+            let language = shared.language();
+            let joined = (shared.parties).join(&proof, &nonce, &name, language, peer, now);
+            match joined.map_err(|_| Over)? {
+                Ok(joined) => {
+                    let secret = crypto::hex(&joined.hidden_secret);
+                    let news = wire::joined(&joined.entered.guest, &secret);
+                    return Ok(Introduced::Guest(joined.entered, Some(news)));
+                }
+                Err(closed) => closed.into(),
+            }
+        }
+        First::GuestBack { guest, proof } => match shared.parties.hello(&guest, &proof, &nonce) {
+            Ok(entered) => return Ok(Introduced::Guest(entered, None)),
+            Err(closed) => closed.into(),
+        },
     };
-    shared.limits.failed(peer, now);
+    // Not a wrong proof: who has a right one may be told so.
+    if !matches!(refusal, Refusal::Full | Refusal::SentAway) {
+        shared.limits.failed(peer, now);
+    }
     phone.say(wire::refused(refusal)).await?;
-    Ok(None)
+    Ok(Introduced::Nobody)
 }
 
 /// An icon of the home screen asks to join: until the person answers on the phone it is on. A
@@ -281,6 +340,23 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
                         let now = Instant::now();
                         shared.joining.settle(peer, &id, &admitted.device, yes, now);
                     }
+                    Some(Wanted::Party(id, on)) => {
+                        // Without an account, there is nothing to add.
+                        let may = !on || shared.shown.borrow().state.signed_in;
+                        let done = may && (!on || shared.start_party());
+                        if !on {
+                            shared.end_party();
+                        }
+                        orders.spawn(async move { (id, done) });
+                    }
+                    Some(Wanted::PartyCode) => {
+                        let code = party_code(&admitted.key, address, shared)?;
+                        phone.say(code).await?;
+                    }
+                    Some(Wanted::SendAway(id, guest)) => {
+                        let done = shared.send_away(&guest);
+                        orders.spawn(async move { (id, done) });
+                    }
                     Some(Wanted::Command(command)) => {
                         shared.ask(Request::Command(command));
                     }
@@ -364,6 +440,156 @@ fn another_way_in(
     let nonce = crypto::random().map_err(|_| Over)?;
     let code = crypto::hide(&code.map_err(|_| Over)?, key, &nonce);
     Ok((crypto::hex(&nonce), code))
+}
+
+/// The QR code of the party, that who holds `key` alone can read. It leads to `address`, where the
+/// phone that shows it reached us: its guests are on the same network.
+fn party_code(key: &Bytes32, address: SocketAddr, shared: &Shared) -> Result<String, Over> {
+    let Some((number, code)) = shared.parties.code() else {
+        return Ok(wire::NO_PARTY_CODE.into());
+    };
+    let url = net::party_url(net::host(address.ip(), address.port()), &code);
+    let drawn = qrcode::QrCode::new(&url).map_err(|_| Over)?;
+    let size = drawn.width();
+    let squares = drawn.into_colors();
+    let byte = |squares: &[qrcode::Color]| {
+        let bits = squares.iter().enumerate();
+        bits.fold(0, |byte, (n, square)| {
+            byte | (u8::from(*square == qrcode::Color::Dark) << (7 - n))
+        })
+    };
+    let modules: Vec<u8> = squares.chunks(8).map(byte).collect();
+    let nonce = crypto::random().map_err(|_| Over)?;
+    let modules = crypto::hide_bytes(&modules, key, &nonce);
+    let nonce = crypto::hex(&nonce);
+    Ok(wire::party_code(number, &nonce, size, &modules))
+}
+
+/// What the app answers to a guest.
+enum Reply {
+    Found(Option<Vec<Track>>),
+    Added(Added),
+    TakenBack(bool),
+}
+
+/// Until the guest leaves, is sent away, or the party ends. All that they may do is here.
+async fn entertain<S: AsyncRead + AsyncWrite + Unpin>(
+    phone: &mut Phone<S>,
+    mut entered: Entered,
+    peer: IpAddr,
+    news: Option<String>,
+    shared: &Shared,
+) -> Result<(), Over> {
+    if let Some(news) = news {
+        phone.say(news).await?;
+    }
+    let mut shown = shared.shown.subscribe();
+    let mut told = GuestTold::default();
+    let mut stale = true;
+    let mut next_update = time::Instant::now();
+    let mut heard = time::Instant::now();
+    let mut ping = time::interval(PING);
+    let mut replies = JoinSet::new();
+    let guest = entered.guest.clone();
+    loop {
+        tokio::select! {
+            // First of all: once the party is over, nothing more is read nor said.
+            biased;
+            why = &mut entered.leaving => {
+                let why = match why {
+                    Ok(Leave::SentAway) => wire::SENT_AWAY,
+                    Ok(Leave::Replaced) => wire::REPLACED,
+                    Err(_) => wire::OVER,
+                };
+                phone.say(why).await?;
+                return Err(Over);
+            }
+            () = time::sleep_until(heard + SILENCE) => return Err(Over),
+            message = phone.next() => {
+                heard = time::Instant::now();
+                let Some(text) = message? else { continue };
+                let (now, parties) = (Instant::now(), &shared.parties);
+                let room = replies.len() < GUEST_QUESTIONS;
+                match wire::read_guest(&text) {
+                    None => phone.say(wire::DENIED).await?,
+                    Some(GuestWants::Pong) => phone.say(wire::PONG).await?,
+                    Some(GuestWants::Search(id, text)) => {
+                        if !room || !parties.may_search(&guest, peer, now) {
+                            phone.say(wire::slow_down(id)).await?;
+                            continue;
+                        }
+                        let (reply, found) = oneshot::channel();
+                        shared.ask(Request::Guest(GuestRequest::Search { text, reply }));
+                        replies.spawn(async move {
+                            let found = timeout(PATIENCE, found).await;
+                            (id, Reply::Found(found.ok().and_then(Result::ok).flatten()))
+                        });
+                    }
+                    Some(GuestWants::Add(id, track)) => {
+                        if !room || !parties.may_change(&guest, peer, now) {
+                            phone.say(wire::slow_down(id)).await?;
+                            continue;
+                        }
+                        let (reply, added) = oneshot::channel();
+                        let guest = guest.clone();
+                        shared.ask(Request::Guest(GuestRequest::Add { guest, track, reply }));
+                        replies.spawn(async move {
+                            let added = timeout(PATIENCE, added).await;
+                            let added = added.ok().and_then(Result::ok);
+                            (id, Reply::Added(added.unwrap_or(Added::Failed)))
+                        });
+                    }
+                    Some(GuestWants::TakeBack(id, track)) => {
+                        if !room || !parties.may_change(&guest, peer, now) {
+                            phone.say(wire::slow_down(id)).await?;
+                            continue;
+                        }
+                        let (reply, done) = oneshot::channel();
+                        let guest = guest.clone();
+                        shared.ask(Request::Guest(GuestRequest::TakeBack { guest, track, reply }));
+                        replies.spawn(async move {
+                            let done = timeout(PATIENCE, done).await;
+                            (id, Reply::TakenBack(matches!(done, Ok(Ok(true)))))
+                        });
+                    }
+                }
+            }
+            Some(reply) = replies.join_next() => {
+                let (id, reply) = reply.map_err(|_| Over)?;
+                // What it changed comes first, as for a phone.
+                stale = false;
+                let update = {
+                    let shown = shown.borrow_and_update();
+                    told.update(&shown, &guest, Instant::now())
+                };
+                if let Some(update) = update {
+                    phone.say(update).await?;
+                    next_update = time::Instant::now() + PACE;
+                }
+                phone.say(match reply {
+                    Reply::Found(tracks) => wire::guest_found(id, tracks.as_deref()),
+                    Reply::Added(added) => wire::guest_added(id, added),
+                    Reply::TakenBack(done) => wire::done(id, done),
+                }).await?;
+            }
+            changed = shown.changed(), if !stale => {
+                changed.map_err(|_| Over)?;
+                stale = true;
+            }
+            () = time::sleep_until(next_update), if stale => {
+                stale = false;
+                let update = {
+                    let shown = shown.borrow_and_update();
+                    told.update(&shown, &guest, Instant::now())
+                };
+                if let Some(update) = update {
+                    phone.say(update).await?;
+                    next_update = time::Instant::now() + PACE;
+                }
+            }
+            _ = ping.tick() => phone.send(Message::Ping(Default::default())).await?,
+        }
+    }
 }
 
 /// The app's answer; None when it gives none in time.

@@ -6,7 +6,7 @@ import { t } from './texts.js';
 const server = {
   track: null, favourite: false, playing: false, duration: 0, volume: 0, muted: false,
   shuffle: false, repeat: 'off', queue: { start: 0, total: 0, tracks: [] }, index: null,
-  accent: null, signedIn: true, online: true, language: null,
+  accent: null, signedIn: true, online: true, language: null, party: null,
 };
 /** Held for a moment: name → {value, timer}. */
 const held = new Map();
@@ -60,6 +60,7 @@ export function hold(values, time = 2500) {
 export function receive({ t: _, position: ms, ...values }) {
   known = true;
   Object.assign(server, values);
+  if (values.queue || 'party' in values) server.queue = signed(server.queue);
   edited = null;
   for (const name of Object.keys(values)) {
     if (held.has(name) && same(held.get(name).value, server[name])) {
@@ -73,6 +74,14 @@ export function receive({ t: _, position: ms, ...values }) {
     setPosition(getPosition(!values.playing));
   }
   changed();
+}
+
+/** The queue with the name of the guest who added each track: it follows the track from here on. */
+function signed(queue) {
+  const { asked = [], guests = [] } = server.party ?? {};
+  const names = new Map(guests.map((guest) => [guest.id, guest.name]));
+  const by = new Map(asked.map(([index, id]) => [index, names.get(id)]));
+  return { ...queue, tracks: queue.tracks.map((track, i) => ({ ...track, by: by.get(queue.start + i) ?? null })) };
 }
 
 function setPosition(ms) {

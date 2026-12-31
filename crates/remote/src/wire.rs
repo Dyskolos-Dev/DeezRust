@@ -1,10 +1,12 @@
 //! What goes over the network, in JSON: types of our own, which hold only what the phone shows.
 //! The ids are strings: some do not fit a JavaScript number.
-use crate::api::{Answer, Command, Language, Place, Query, Repeat, Source, State};
+use crate::api::{Added, Answer, Command, Language, Party, Place, Query, Repeat, Source, State};
 use crate::devices::Proof;
+use crate::party::Closed;
+use crate::turns::{Refused, WAITING};
 use dz_core::{Album, Artist, ArtistRef, Id, Picture, Playlist, Track};
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,6 +19,9 @@ const QUEUE_WINDOW: usize = 200;
 const QUEUE_STEP: usize = 50;
 const LONGEST_TEXT: usize = 300;
 const LONGEST_SEARCH: usize = 200;
+/// What a guest sees of the queue, after the track playing, and of what a search finds.
+const GUEST_QUEUE: usize = 30;
+const GUEST_RESULTS: usize = 40;
 /// How far from where the phone believes it is the position may be before it is told.
 const DRIFT: Duration = Duration::from_millis(700);
 
@@ -38,9 +43,13 @@ pub enum First {
     /// An icon of the home screen without a code asks to join the phone it is on. `key`: its half
     /// of what we will have in common.
     Ask { key: String },
+    /// A new guest, who has the code of the party.
+    Guest { proof: String, name: String },
+    /// A guest who comes back.
+    GuestBack { guest: String, proof: String },
 }
 
-/// What a phone that came in may say.
+/// What a phone that came in may say. Not a guest: see [`read_guest`].
 #[derive(Debug, Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 enum Message {
@@ -55,6 +64,17 @@ enum Message {
     Join {
         id: String,
         yes: bool,
+    },
+    /// Starts a party, or ends it.
+    Party {
+        id: u32,
+        on: bool,
+    },
+    /// The QR code for the guests.
+    PartyCode,
+    SendAway {
+        id: u32,
+        guest: String,
     },
     Play,
     Pause,
@@ -143,6 +163,9 @@ pub enum Wanted {
         id: String,
         yes: bool,
     },
+    Party(u32, bool),
+    PartyCode,
+    SendAway(u32, String),
     Command(Command),
     /// A command to answer.
     Order(u32, Command),
@@ -227,12 +250,11 @@ pub fn read(text: &str) -> Option<Wanted> {
         Message::Move => return Some(Wanted::Move),
         Message::Forget => return Some(Wanted::Forget),
         Message::Join { id, yes } => return Some(Wanted::Join { id, yes }),
+        Message::Party { id, on } => return Some(Wanted::Party(id, on)),
+        Message::PartyCode => return Some(Wanted::PartyCode),
+        Message::SendAway { id, guest } => return Some(Wanted::SendAway(id, guest)),
         Message::Search { id, text } => {
-            let text = text.trim();
-            if text.is_empty() || text.chars().count() > LONGEST_SEARCH {
-                return None;
-            }
-            return Some(Wanted::Query(id, Query::Search(text.to_owned())));
+            return Some(Wanted::Query(id, Query::Search(searched(&text)?)));
         }
         Message::Library { id } => return Some(Wanted::Query(id, Query::Library)),
         Message::Tracks { id, source } => {
@@ -294,6 +316,41 @@ pub fn read(text: &str) -> Option<Wanted> {
         Message::Enqueue { track } => Command::Enqueue(track.0),
     };
     Some(Wanted::Command(command))
+}
+
+fn searched(text: &str) -> Option<String> {
+    let text = text.trim();
+    let fits = !text.is_empty() && text.chars().count() <= LONGEST_SEARCH;
+    fits.then(|| text.to_owned())
+}
+
+/// All that a guest may say. What is not in this list does not exist for them, whatever is added
+/// to [`Message`].
+#[derive(Debug, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase", deny_unknown_fields)]
+enum GuestMessage {
+    Ping {},
+    Search { id: u32, text: String },
+    Add { id: u32, track: WireId },
+    TakeBack { id: u32, track: WireId },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum GuestWants {
+    Pong,
+    Search(u32, String),
+    Add(u32, Id),
+    TakeBack(u32, Id),
+}
+
+/// Reads a message of a guest; None for anything that they may not ask.
+pub fn read_guest(text: &str) -> Option<GuestWants> {
+    Some(match serde_json::from_str(text).ok()? {
+        GuestMessage::Ping {} => GuestWants::Pong,
+        GuestMessage::Search { id, text } => GuestWants::Search(id, searched(&text)?),
+        GuestMessage::Add { id, track } => GuestWants::Add(id, track.0),
+        GuestMessage::TakeBack { id, track } => GuestWants::TakeBack(id, track.0),
+    })
 }
 
 /// A track, as a row shows it.
@@ -411,6 +468,22 @@ pub enum Refusal {
     Device,
     /// Too many tries: later.
     Busy,
+    /// The party ended, or this is not its code.
+    Over,
+    /// The party has all the guests it takes.
+    Full,
+    /// The owner sent this guest away.
+    SentAway,
+}
+
+impl std::convert::From<Closed> for Refusal {
+    fn from(closed: Closed) -> Self {
+        match closed {
+            Closed::Over => Refusal::Over,
+            Closed::Full => Refusal::Full,
+            Closed::SentAway => Refusal::SentAway,
+        }
+    }
 }
 
 pub fn refused(why: Refusal) -> String {
@@ -496,6 +569,58 @@ pub fn done(id: u32, done: bool) -> String {
     json!({"t": "answer", "id": id, "done": done}).to_string()
 }
 
+/// The QR code for the guests, to an owner's phone: `modules` are its squares, row by row, eight
+/// to a byte, hidden (see [`crate::crypto::hide_bytes`]). `number`: the party it is for.
+pub fn party_code(number: u64, nonce: &str, size: usize, modules: &str) -> String {
+    let message = json!({
+        "t": "partyCode", "number": number, "nonce": nonce, "size": size, "modules": modules,
+    });
+    message.to_string()
+}
+
+/// There is no party any more to show the code of.
+pub const NO_PARTY_CODE: &str = r#"{"t":"partyCode"}"#;
+
+// ---- to the guests ----
+
+/// To a new guest: what they come back with. `hidden_secret` is as in [`paired`].
+pub fn joined(guest: &str, hidden_secret: &str) -> String {
+    json!({"t": "joined", "guest": guest, "secret": hidden_secret}).to_string()
+}
+
+/// The party ended.
+pub const OVER: &str = r#"{"t":"over"}"#;
+pub const SENT_AWAY: &str = r#"{"t":"sentAway"}"#;
+/// The guest opened the page again elsewhere.
+pub const REPLACED: &str = r#"{"t":"replaced"}"#;
+/// A guest may not ask this.
+pub const DENIED: &str = r#"{"t":"denied"}"#;
+
+/// The answer to the search `id` of a guest; None when it failed. Tracks, and nothing else.
+pub fn guest_found(id: u32, tracks: Option<&[Track]>) -> String {
+    let tracks = tracks.map(|tracks| {
+        let tracks = tracks.iter().take(GUEST_RESULTS);
+        tracks.map(GuestTrack::new).collect::<Vec<_>>()
+    });
+    json!({"t": "answer", "id": id, "tracks": tracks}).to_string()
+}
+
+pub fn guest_added(id: u32, added: Added) -> String {
+    let added = match added {
+        Added::Yes => "yes",
+        Added::Refused(Refused::Playing) => "playing",
+        Added::Refused(Refused::Waiting) => "waiting",
+        Added::Refused(Refused::Full) => "full",
+        Added::Failed => "failed",
+    };
+    json!({"t": "answer", "id": id, "added": added}).to_string()
+}
+
+/// Too much was asked in a short time: later.
+pub fn slow_down(id: u32) -> String {
+    json!({"t": "answer", "id": id, "slow": true}).to_string()
+}
+
 pub fn language(language: Language) -> &'static str {
     match language {
         Language::French => "fr",
@@ -509,6 +634,7 @@ pub struct Shown {
     pub state: State,
     pub at: Instant,
     pub language: Language,
+    pub party: Option<Party>,
 }
 
 impl Shown {
@@ -537,13 +663,64 @@ impl Shown {
     }
 }
 
-/// What one phone was told, to tell it only what changed since.
+/// What a page was told, to tell it only what changed since.
 #[derive(Default)]
-pub struct Told {
-    fields: Option<serde_json::Map<String, Value>>,
-    queue: Option<(Arc<Vec<Track>>, usize)>,
+struct Changes {
+    fields: Option<Map<String, Value>>,
     /// The position it was given, when, and whether it moves by itself since.
     position: Option<(u64, Instant, bool)>,
+}
+
+impl Changes {
+    /// What changed in `fields`, with the position when the page would have it wrong. They hold
+    /// the `track` and whether it is `playing`.
+    fn since(
+        &mut self,
+        fields: Map<String, Value>,
+        shown: &Shown,
+        now: Instant,
+    ) -> Map<String, Value> {
+        let track_changed = self.changed(&fields, "track");
+        let playing_changed = self.changed(&fields, "playing");
+        let mut message: Map<_, _> = fields
+            .iter()
+            .filter(|(name, _)| self.changed(&fields, name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        self.fields = Some(fields);
+
+        let position = shown.position(now);
+        let believed = self.position.map(|(position, at, moves)| {
+            let since = if moves { now - at } else { Duration::ZERO };
+            position.saturating_add(since.as_millis().try_into().unwrap_or(u64::MAX))
+        });
+        let drifted = believed.is_none_or(|b| u128::from(b.abs_diff(position)) > DRIFT.as_millis());
+        if drifted || track_changed || playing_changed {
+            message.insert("position".into(), position.into());
+            self.position = Some((position, now, shown.state.playing));
+        }
+        message
+    }
+
+    fn changed(&self, fields: &Map<String, Value>, name: &str) -> bool {
+        let told = self.fields.as_ref().and_then(|told| told.get(name));
+        told != fields.get(name)
+    }
+}
+
+fn state_message(mut message: Map<String, Value>) -> Option<String> {
+    if message.is_empty() {
+        return None;
+    }
+    message.insert("t".into(), "state".into());
+    Some(Value::Object(message).to_string())
+}
+
+/// What one phone was told.
+#[derive(Default)]
+pub struct Told {
+    changes: Changes,
+    queue: Option<(Arc<Vec<Track>>, usize)>,
 }
 
 impl Told {
@@ -569,16 +746,17 @@ impl Told {
             "signedIn": state.signed_in,
             "online": state.online,
             "language": language(shown.language),
+            "party": shown.party.as_ref().map(|party| json!({
+                "number": party.number,
+                "guests": party.guests.iter().map(|g| json!({
+                    "id": g.id, "name": g.name, "here": g.connected,
+                })).collect::<Vec<_>>(),
+                // The entries of the queue they asked for.
+                "asked": *state.asked,
+            })),
         });
         let fields = std::mem::take(fields.as_object_mut()?);
-        let track_changed = self.changed(&fields, "track");
-        let playing_changed = self.changed(&fields, "playing");
-        let mut message: serde_json::Map<_, _> = fields
-            .iter()
-            .filter(|(name, _)| self.changed(&fields, name))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        self.fields = Some(fields);
+        let mut message = self.changes.since(fields, shown, now);
 
         let start = window_start(state.index, state.queue.len());
         let same = self.queue.as_ref().is_some_and(|(queue, from)| {
@@ -596,27 +774,124 @@ impl Told {
             );
         }
         self.queue = Some((state.queue.clone(), start));
-
-        let position = shown.position(now);
-        let believed = self.position.map(|(position, at, moves)| {
-            let since = if moves { now - at } else { Duration::ZERO };
-            position.saturating_add(since.as_millis().try_into().unwrap_or(u64::MAX))
-        });
-        let drifted = believed.is_none_or(|b| u128::from(b.abs_diff(position)) > DRIFT.as_millis());
-        if drifted || track_changed || playing_changed {
-            message.insert("position".into(), position.into());
-            self.position = Some((position, now, state.playing));
-        }
-        if message.is_empty() {
-            return None;
-        }
-        message.insert("t".into(), "state".into());
-        Some(Value::Object(message).to_string())
+        state_message(message)
     }
+}
 
-    fn changed(&self, fields: &serde_json::Map<String, Value>, name: &str) -> bool {
-        let told = self.fields.as_ref().and_then(|told| told.get(name));
-        told != fields.get(name)
+/// A track, as a guest sees it. On its own, and field by field: what is added to [`WireTrack`]
+/// does not reach the guests.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GuestTrack {
+    id: String,
+    title: String,
+    artists: String,
+    cover: Option<String>,
+    secs: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    explicit: bool,
+}
+
+impl GuestTrack {
+    fn new(track: &Track) -> Self {
+        let track = WireTrack::new(track);
+        Self {
+            id: track.id,
+            title: track.title,
+            artists: track.artists,
+            cover: track.cover,
+            secs: track.secs,
+            explicit: track.explicit,
+        }
+    }
+}
+
+/// Who asked for a track.
+#[derive(Debug, Serialize)]
+struct By<'a> {
+    name: &'a str,
+    /// The guest who reads it.
+    me: bool,
+}
+
+/// An entry of the queue, as a guest sees it.
+#[derive(Debug, Serialize)]
+struct GuestEntry<'a> {
+    track: GuestTrack,
+    /// Tracks to come up to this one: 1 for the next.
+    place: usize,
+    by: Option<By<'a>>,
+}
+
+/// All that a guest is told of the state: nothing of the library, the account, the computer, the
+/// phones, or the other guests but the names on the tracks. Written out here rather than taken
+/// from [`Told`], so that what is added for the owner stays with them.
+#[derive(Debug, Serialize)]
+struct GuestState<'a> {
+    language: &'static str,
+    accent: Option<&'a str>,
+    /// Tracks can be searched.
+    ready: bool,
+    /// The name of this guest.
+    name: &'a str,
+    track: Option<GuestTrack>,
+    by: Option<By<'a>>,
+    playing: bool,
+    duration: u64,
+    next: Vec<GuestEntry<'a>>,
+    /// How many tracks come after those.
+    more: usize,
+    /// The tracks of this guest that wait, wherever they are.
+    mine: Vec<GuestEntry<'a>>,
+    /// How many may wait at once.
+    limit: usize,
+}
+
+/// What one guest was told.
+#[derive(Default)]
+pub struct GuestTold(Changes);
+
+impl GuestTold {
+    /// The message that brings the page of `guest` up to date, if it needs one. None too when
+    /// they are not of the party any more.
+    pub fn update(&mut self, shown: &Shown, guest: &str, now: Instant) -> Option<String> {
+        let Shown { state, party, .. } = shown;
+        let guests = &party.as_ref()?.guests;
+        let me = guests.iter().find(|g| g.id == guest)?;
+        let by = |index: usize| {
+            let (_, asked) = state.asked.iter().find(|(i, _)| *i == index)?;
+            let name = &guests.iter().find(|g| g.id == *asked)?.name;
+            let me = asked == guest;
+            Some(By { name, me })
+        };
+        let first = state.index.map_or(0, |i| i + 1);
+        let entry = |index: usize| {
+            Some(GuestEntry {
+                track: GuestTrack::new(state.queue.get(index)?),
+                place: index + 1 - first,
+                by: by(index),
+            })
+        };
+        let end = state.queue.len().min(first.saturating_add(GUEST_QUEUE));
+        let mine = state.asked.iter();
+        let mine = mine.filter(|(index, id)| *index >= first && id == guest);
+        let told = GuestState {
+            language: language(shown.language),
+            accent: is_colour(&state.accent).then_some(&state.accent),
+            ready: state.signed_in && state.online,
+            name: &me.name,
+            track: state.track.as_ref().map(GuestTrack::new),
+            by: state.index.and_then(by),
+            playing: state.playing,
+            duration: state.duration_ms,
+            next: (first..end).filter_map(entry).collect(),
+            more: state.queue.len().saturating_sub(end.max(first)),
+            mine: mine.filter_map(|(index, _)| entry(*index)).collect(),
+            limit: WAITING,
+        };
+        let mut fields = serde_json::to_value(told).ok()?;
+        let fields = std::mem::take(fields.as_object_mut()?);
+        state_message(self.0.since(fields, shown, now))
     }
 }
 
@@ -679,6 +954,7 @@ mod tests {
             state,
             at: now,
             language: Language::French,
+            party: None,
         }
     }
 
@@ -947,5 +1223,71 @@ mod tests {
         for (text, wanted) in cases {
             assert_eq!(read(text), wanted, "{text}");
         }
+    }
+
+    #[test]
+    fn a_guest_has_four_things_to_say() {
+        let read = |value: Value| read_guest(&value.to_string());
+        assert!(matches!(read(json!({"t": "ping"})), Some(GuestWants::Pong)));
+        let search = json!({"t": "search", "id": 1, "text": " été "});
+        assert!(matches!(read(search), Some(GuestWants::Search(1, text)) if text == "été"));
+        let add = json!({"t": "add", "id": 2, "track": "12"});
+        assert!(matches!(read(add), Some(GuestWants::Add(2, 12))));
+        let back = json!({"t": "takeBack", "id": 3, "track": "12"});
+        assert!(matches!(read(back), Some(GuestWants::TakeBack(3, 12))));
+        for refused in [
+            json!({"t": "next"}),
+            json!({"t": "search", "id": 1, "text": "  "}),
+            json!({"t": "search", "id": 1, "text": "a".repeat(LONGEST_SEARCH + 1)}),
+            json!({"t": "add", "id": 1, "track": "12", "next": true}),
+            json!({"t": "add", "id": 1, "track": "-1"}),
+            json!({"t": "add", "id": 1}),
+            json!(null),
+        ] {
+            assert!(read(refused.clone()).is_none(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_guest_sees_who_added_what_and_nothing_else() {
+        let now = Instant::now();
+        let guest = |id: &str, name: &str| crate::api::Guest {
+            id: id.into(),
+            name: name.into(),
+            connected: true,
+        };
+        let mut shown = shown(40, 2, now);
+        shown.state.favourite = true;
+        shown.state.asked = Arc::new(vec![
+            (2, "id-tom".into()),
+            (3, "id-lea".into()),
+            (4, "id-gone".into()),
+        ]);
+        shown.party = Some(Party {
+            number: 1,
+            guests: vec![guest("id-lea", "Léa"), guest("id-tom", "Tom")],
+        });
+        let mut told = GuestTold::default();
+        let first = told.update(&shown, "id-lea", now).unwrap();
+        for hidden in ["id-", "SECRET", "favourite", "volume", "album", "8.25"] {
+            assert!(!first.contains(hidden), "{hidden}: {first}");
+        }
+        let state: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(state["by"], json!({"name": "Tom", "me": false}));
+        assert_eq!(state["next"].as_array().unwrap().len(), 30);
+        assert_eq!(state["more"], 7);
+        assert_eq!(state["next"][0]["by"], json!({"name": "Léa", "me": true}));
+        assert_eq!(state["next"][1]["by"], Value::Null, "sent away");
+        assert_eq!(state["mine"][0]["place"], 1);
+        assert_eq!(state["mine"][0]["track"]["id"], "3");
+
+        // Then only what changed; and what only an owner sees changes nothing.
+        shown.state.volume = 0.9;
+        shown.state.favourite = false;
+        assert_eq!(told.update(&shown, "id-lea", now), None);
+        shown.state.playing = false;
+        let next: Value =
+            serde_json::from_str(&told.update(&shown, "id-lea", now).unwrap()).unwrap();
+        assert_eq!(names(&next), ["playing", "position", "t"]);
     }
 }

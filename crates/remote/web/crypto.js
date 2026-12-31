@@ -130,3 +130,26 @@ export function helloProof(secret, nonce) {
   const bytes = unhex(secret);
   return hex(xor(bytes, hmac(sha256(bytes), join(text('hello'), nonce))));
 }
+
+// A guest of a party: the same, in words that prove nothing to the remote.
+
+/** Proves that we know the code of the party. */
+export const partyProof = (code, nonce) => hex(hmac(text(code), join(text('party'), nonce)));
+
+export const uncoverGuest = (code, nonce, hidden) => hex(xor(unhex(hidden), hmac(text(code), join(text('party secret'), nonce))));
+
+export function guestProof(secret, nonce) {
+  const bytes = unhex(secret);
+  return hex(xor(bytes, hmac(sha256(bytes), join(text('party hello'), nonce))));
+}
+
+/** The QR code of a party, which came hidden under our secret: see `hide_bytes` in src/crypto.rs. */
+export function uncoverBytes(secret, nonce, hidden) {
+  const key = sha256(unhex(secret));
+  const bytes = unhex(hidden);
+  for (let at = 0; at < bytes.length; at += 32) {
+    const mask = hmac(key, join(text(`party code ${at / 32}`), nonce));
+    for (let i = at; i < Math.min(at + 32, bytes.length); i++) bytes[i] ^= mask[i - at];
+  }
+  return bytes;
+}

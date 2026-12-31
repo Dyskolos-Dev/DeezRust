@@ -1,7 +1,9 @@
 // Puts the page together: what is shown, and what comes over it.
 import * as browse from './browse.js';
+import { accent, paint } from './colours.js';
 import { $, art, drawer, follow, h, icon, knock, toast } from './dom.js';
 import * as link from './link.js';
+import * as party from './party.js';
 import * as player from './player.js';
 import { actions, get, isKnown, receive, watch } from './state.js';
 import { setLanguage, t } from './texts.js';
@@ -15,37 +17,6 @@ const banner = $('#banner');
 // An iPhone takes the start_url of a manifest for its icon, where the code for the new icon could
 // not go: it only gets the meta tags.
 if (!link.isApple) document.head.append(h('link', { rel: 'manifest', href: '/manifest.json' }));
-
-// Colours
-
-const parse = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const linear = (c) => (c <= 10 ? c / 3294 : ((c / 255 + 0.055) / 1.055) ** 2.4);
-const luminance = (rgb) => rgb.reduce((sum, c, i) => sum + linear(c) * [0.2126, 0.7152, 0.0722][i], 0);
-const mix = (a, b, share) => a.map((c, i) => Math.round(c + (b[i] - c) * share));
-
-/** The accent, lightened until it reads at `ratio` on a ground of luminance `ground`. */
-function legible(rgb, ground, ratio) {
-  for (let share = 0; share <= 1; share += 0.05) {
-    const lighter = mix(rgb, [255, 255, 255], share);
-    if ((luminance(lighter) + 0.05) / (ground + 0.05) >= ratio) return lighter;
-  }
-  return [255, 255, 255];
-}
-
-let accent = '';
-
-function paint() {
-  const wanted = get('accent') ?? '#FF4F1F';
-  if (wanted === accent) return;
-  accent = wanted;
-  const rgb = parse(wanted);
-  const fill = legible(rgb, 0.006, 3);
-  const { style } = document.documentElement;
-  style.setProperty('--accent', `rgb(${fill})`);
-  // On the backdrops as well, which are lighter than the app.
-  style.setProperty('--accent-text', `rgb(${legible(rgb, 0.035, 4.5)})`);
-  style.setProperty('--on-accent', luminance(fill) > 0.28 ? '#100E14' : '#fff');
-}
 
 // What is on top gets the attention, and the back button of the phone closes it.
 
@@ -162,7 +133,7 @@ function queueMenu(row) {
   const down = action('down-one', t('moveDown'), move(() => above(row.index + 1)));
   const known = start + tracks.length;
   const refresh = () => {
-    place.textContent = [track.artists, at() > 0 && t('place', at())].filter(Boolean).join(' · ');
+    place.textContent = [track.by ? t('addedBy', track.by) : track.artists, at() > 0 && t('place', at())].filter(Boolean).join(' · ');
     up.disabled = at() <= 1;
     down.disabled = row.index >= Math.min(known, get('queue').total) - 1;
     if (document.activeElement === document.body && !up.disabled !== !down.disabled) (up.disabled ? down : up).focus();
@@ -205,6 +176,7 @@ function device() {
   openSheet(t('remoteOf', link.computer),
     h('header', {}, h('span', { class: 'tile' }, icon('computer')), h('div', { class: 'names' }, h('b', { class: 'line', text: link.computer }), h('span', {}, h('i', { class: 'dot' }), `${t('connectedTo')} DeezRust`))),
     !link.atHome && action('add', t('install'), install, { small: t('installText') }),
+    action('party', t('party'), () => party.open(), { small: t(get('party') ? 'partyOn' : 'partyOffer', get('party')?.guests.length) }),
     action('unpaired', t('forget'), askForget, { small: t('forgetText'), danger: true }));
 }
 
@@ -427,7 +399,7 @@ function showQueue() {
 function build() {
   built = true;
   player.build($('#player'), $('#mini'), app, { menu, queue: showQueue, opened: moved, closed: moved, render });
-  browse.build($('#screens'), $('#tabs'), { menu, queueMenu, askClear, listMenu, device, moved, play: () => player.open() });
+  browse.build($('#screens'), $('#tabs'), { menu, queueMenu, askClear, listMenu, device, moved, party: party.open, play: () => player.open() });
 }
 
 function render() {
@@ -442,7 +414,7 @@ function render() {
     build();
     if (open) player.open(0);
   }
-  paint();
+  paint(get('accent'));
   if (!built) {
     build();
     app.hidden = false;
@@ -451,10 +423,12 @@ function render() {
   }
   player.render(accent);
   browse.render(player.isOpen());
+  party.render();
   follows();
   if (early) askJoin(...early);
 }
 
+party.build({ openSheet, closeSheet, sheet, isOpen: () => sheetPanel.isOpen });
 watch(render);
 let wasLost = false;
 document.body.dataset.started = 'yes';
@@ -469,6 +443,7 @@ link.start({
   leave,
   settled: suggestHome,
   join: askJoin,
+  partyCode: party.receiveCode,
 });
 follows();
 
