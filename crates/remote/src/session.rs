@@ -37,6 +37,8 @@ const BURST: f64 = 60.0;
 const PER_SECOND: f64 = 25.0;
 /// Questions of a phone waiting for the app.
 const QUESTIONS: usize = 4;
+/// Orders whose outcome it waits for: more than a hand gives before the first one is done.
+const ORDERS: usize = 32;
 const PATIENCE: Duration = Duration::from_secs(30);
 
 struct Phone<S> {
@@ -245,6 +247,7 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
     let mut ping = time::interval(PING);
     // Dropped with the connection: nothing goes on for a phone that left.
     let mut questions = JoinSet::new();
+    let mut orders = JoinSet::new();
     loop {
         tokio::select! {
             // First of all: a removed phone gives no more orders.
@@ -281,6 +284,17 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
                     Some(Wanted::Command(command)) => {
                         shared.ask(Request::Command(command));
                     }
+                    Some(Wanted::Order(id, _)) if orders.len() >= ORDERS => {
+                        phone.say(wire::done(id, false)).await?;
+                    }
+                    Some(Wanted::Order(id, command)) => {
+                        let (reply, done) = oneshot::channel();
+                        shared.ask(Request::Order { command, reply });
+                        orders.spawn(async move {
+                            let done = timeout(PATIENCE, done).await;
+                            (id, matches!(done, Ok(Ok(true))))
+                        });
+                    }
                     Some(Wanted::Query(id, _)) if questions.len() >= QUESTIONS => {
                         phone.say(wire::answer(id, None)).await?;
                     }
@@ -293,6 +307,17 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
             Some(answered) = questions.join_next() => {
                 let (id, answer) = answered.map_err(|_| Over)?;
                 phone.say(wire::answer(id, answer)).await?;
+            }
+            Some(ordered) = orders.join_next() => {
+                let (id, done) = ordered.map_err(|_| Over)?;
+                // What it changed comes first: the phone then forgets what it showed meanwhile.
+                stale = false;
+                let update = told.update(&shown.borrow_and_update(), Instant::now());
+                if let Some(update) = update {
+                    phone.say(update).await?;
+                    next_update = time::Instant::now() + PACE;
+                }
+                phone.say(wire::done(id, done)).await?;
             }
             changed = joining.changed() => {
                 changed.map_err(|_| Over)?;

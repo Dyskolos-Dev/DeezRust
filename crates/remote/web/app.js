@@ -89,9 +89,18 @@ const sheetPanel = drawer(sheet, {
     scrim.style.opacity = Math.min(shown, 1) * 0.6;
   },
   opened: moved,
-  closed() { scrim.hidden = true; onSheetClosed?.(); onSheetClosed = null; },
+  closed() {
+    scrim.hidden = true;
+    onSheetClosed?.();
+    onSheetClosed = null;
+    // A screen reader goes on from where it was.
+    if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
+    opener = null;
+  },
 });
 let onSheetClosed = null;
+/** What had the focus before the sheet. */
+let opener = null;
 scrim.addEventListener('click', () => closeSheet());
 addEventListener('keydown', (event) => { if (event.key === 'Escape' && closable()) { closeTop(); moved(); } });
 follow(sheet, {
@@ -101,6 +110,7 @@ follow(sheet, {
 });
 
 function openSheet(label, ...content) {
+  if (!sheetPanel.isOpen) opener = document.activeElement;
   sheet.setAttribute('aria-label', label);
   sheet.replaceChildren(h('div', { class: 'grip' }), ...content.filter(Boolean));
   scrim.hidden = false;
@@ -122,12 +132,72 @@ function menu(track, source) {
   const act = (run, said, glyph) => () => { knock(); const sent = run(); closeSheet(); if (sent && said) toast(t(said), glyph); };
   const playing = track.id === get('track')?.id && !source && player.isOpen();
   openSheet(t('actionsFor', track.title),
-    h('header', {}, art(track.cover, 160, { eager: true }), h('div', { class: 'names' }, h('b', { class: 'line', text: track.title }), h('span', {}, h('span', { class: 'line', text: [track.artists, track.album].filter(Boolean).join(' · ') })))),
+    about(art(track.cover, 160, { eager: true }), track.title, h('span', { class: 'line', text: [track.artists, track.album].filter(Boolean).join(' · ') })),
     !playing && action('play', t('playNow'), act(() => (source ? actions.startAt(source, track.id) : actions.start({ kind: 'track', id: track.id })))),
     action('play-next', t('playNext'), act(() => actions.playNext(track.id), 'willPlayNext', 'play-next')),
     action('enqueue', t('enqueue'), act(() => actions.enqueue(track.id), 'enqueued')),
     playing && action('queue', t('tabQueue'), () => { closeSheet(); showQueue(); }),
     playing && action('phone', t('remoteOf', link.computer), () => device()));
+}
+
+/** What starts a sheet about something to listen to. */
+const about = (picture, title, text) => h('header', {}, picture, h('div', { class: 'names' }, h('b', { class: 'line', text: title }), text));
+
+/** The actions on a row of the queue: `row.index` and `row.track` tell its entry as it moves. */
+function queueMenu(row) {
+  const { track } = row;
+  const place = h('span', { class: 'line', role: 'status' });
+  const at = () => row.index - (get('index') ?? -1);
+  // Its entry may leave the queue, or start to play, while the sheet is open.
+  const act = (run, said, glyph) => async () => {
+    knock();
+    closeSheet();
+    if (await run() && said) toast(t(said), glyph);
+  };
+  const move = (to) => () => { knock(); actions.place(row.index, track.id, to()); refresh(); };
+  const { start, total, tracks } = get('queue');
+  const above = (index) => { const next = get('queue').tracks[index - get('queue').start]; return { after: { index, track: next?.id } }; };
+  const up = action('up', t('moveUp'), move(() => (at() <= 2 ? 'next' : above(row.index - 2))));
+  const down = action('down-one', t('moveDown'), move(() => above(row.index + 1)));
+  const known = start + tracks.length;
+  const refresh = () => {
+    place.textContent = [track.artists, at() > 0 && t('place', at())].filter(Boolean).join(' · ');
+    up.disabled = at() <= 1;
+    down.disabled = row.index >= Math.min(known, get('queue').total) - 1;
+    if (document.activeElement === document.body && !up.disabled !== !down.disabled) (up.disabled ? down : up).focus();
+  };
+  refresh();
+  const distance = at();
+  openSheet(t('actionsFor', track.title),
+    about(art(track.cover, 160, { eager: true }), track.title, place),
+    h('div', { class: 'actions' },
+      distance !== 0 && action('play', t('playNow'), act(() => actions.jump(row.index, track.id))),
+      distance !== 0 && distance !== 1 && action('play-next', t('playNext'), act(() => actions.place(row.index, track.id, 'next'), 'willPlayNext', 'play-next')),
+      distance > 0 && h('div', { class: 'pair' }, up, down),
+      distance !== 0 && row.index < total - 1 && action('enqueue', t('moveLast'), act(() => actions.place(row.index, track.id, 'last'), 'movedLast')),
+      action('close', t('removeFromQueue'), act(() => actions.remove(row.index, track.id), 'removed'), { danger: true })));
+}
+
+function askClear() {
+  const index = get('index');
+  const count = get('queue').total - (index === null ? 0 : index + 1);
+  openSheet(t('clearAsk'), h('h2', { text: t('clearAsk') }), h('p', { class: 'about', text: t('clearText', count) }),
+    h('div', { class: 'buttons' },
+      h('button', { class: 'pill quiet', text: t('cancel'), onclick: closeSheet }),
+      h('button', { class: 'pill danger', text: t('clearQueue'), async onclick() { knock(); closeSheet(); if (await actions.clear()) toast(t('cleared')); } })));
+}
+
+/** What can be done with a whole album, playlist… */
+function listMenu(title, picture, source, text) {
+  const add = (next, said, glyph) => async () => {
+    knock();
+    closeSheet();
+    const done = await actions.addAll(source, next);
+    if (link.status === 'on') toast(t(done ? said : 'notAdded'), done ? glyph : 'alert');
+  };
+  openSheet(t('actionsFor', title), about(picture, title, h('span', { class: 'line', text })),
+    action('play-next', t('playNext'), add(true, 'willPlayNext', 'play-next')),
+    action('enqueue', t('enqueue'), add(false, 'enqueued', 'check')));
 }
 
 function device() {
@@ -354,7 +424,7 @@ function showQueue() {
 function build() {
   built = true;
   player.build($('#player'), $('#mini'), app, { menu, queue: showQueue, opened: moved, closed: moved, render });
-  browse.build($('#screens'), $('#tabs'), { menu, device, moved, play: () => player.open() });
+  browse.build($('#screens'), $('#tabs'), { menu, queueMenu, askClear, listMenu, device, moved, play: () => player.open() });
 }
 
 function render() {

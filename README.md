@@ -109,6 +109,10 @@ l'appareil photo du téléphone. Lecture, volume, file d'attente, recherche et b
 contrôlent alors depuis son navigateur. *Réglages › Téléphone* liste les téléphones associés et permet
 de les retirer.
 
+Dans *File d'attente*, tirez une ligne par sa poignée ≡ pour la déplacer, ou vers la gauche pour la
+retirer. Le bouton ⋯ permet de la lire ensuite ou en dernier, de la monter ou de la descendre ;
+ailleurs, il ajoute un titre, un album ou une playlist à la file.
+
 - Le téléphone et l'ordinateur doivent être sur le même réseau, par exemple le Wi-Fi de la maison.
 - Un téléphone reste associé quand DeezRust ou l'ordinateur redémarre, et après une mise à jour.
   Si la box donne une autre adresse à l'ordinateur, la plupart des téléphones le retrouvent par son

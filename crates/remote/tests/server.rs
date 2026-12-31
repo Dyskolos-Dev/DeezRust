@@ -719,6 +719,59 @@ async fn orders_and_questions_reach_the_app() {
     assert_eq!(answer, json!({"t": "answer", "id": 8, "failed": ""}));
 }
 
+/// The phone takes its own change back when it hears the answer: the queue must be there before.
+#[tokio::test]
+async fn an_order_is_answered_after_what_it_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut requests) = start(dir.path()).await;
+    server.publish(playing());
+    let (code, port) = invite(&server);
+    let (mut phone, _) = Phone::pair(port, &code).await;
+    phone.hear_a("state").await;
+    let remove = |id: u32| json!({"t": "remove", "id": id, "index": 0, "track": "7"});
+    for (id, volume) in [(1, 0.25), (2, 0.75)] {
+        phone.say(remove(id)).await;
+        let Request::Order { command, reply } = next_request(&mut requests).await else {
+            panic!("not an order");
+        };
+        assert_eq!(command, Command::RemoveFromQueue { index: 0, track: 7 });
+        server.publish(State {
+            volume,
+            ..playing()
+        });
+        reply.send(true).unwrap();
+        let state = phone.hear().await.unwrap();
+        assert_eq!(state["volume"], volume * 1000.0);
+        let answer = json!({"t": "answer", "id": id, "done": true});
+        assert_eq!(phone.hear().await, Some(answer));
+    }
+
+    // Refused, or left without an answer.
+    for id in [3, 4] {
+        phone.say(remove(id)).await;
+        let Request::Order { reply, .. } = next_request(&mut requests).await else {
+            panic!("not an order");
+        };
+        if id == 3 {
+            reply.send(false).unwrap();
+        } else {
+            drop(reply);
+        }
+        let answer = json!({"t": "answer", "id": id, "done": false});
+        assert_eq!(phone.hear_a("answer").await, answer);
+    }
+
+    // A page of 1.3.0 asks for no answer.
+    phone
+        .say(json!({"t": "remove", "index": 0, "track": "7"}))
+        .await;
+    let request = next_request(&mut requests).await;
+    assert!(matches!(
+        request,
+        Request::Command(Command::RemoveFromQueue { index: 0, track: 7 })
+    ));
+}
+
 #[tokio::test]
 async fn no_secret_goes_over_the_network_nor_to_the_logs() {
     let dir = tempfile::tempdir().unwrap();

@@ -78,8 +78,8 @@ export const knock = () => { if (!calm()) navigator.vibrate?.(7); };
 
 /**
  * Follows a finger on `el`. `begin(axis, event, start)` says whether this move is ours, once its
- * direction is known; then come `move({dx, dy, vx, vy})` and `end(...)`, in pixels and pixels per
- * millisecond.
+ * direction is known; then come `move({y, dx, dy, vx, vy})` and `end(...)`, in pixels and pixels per
+ * millisecond. `end` gets `cancelled` when the phone took the finger away from us.
  */
 export function follow(el, { begin, move, end }) {
   let start = null;
@@ -92,7 +92,7 @@ export function follow(el, { begin, move, end }) {
     const [t0, x0, y0] = last[0];
     const time = Math.max(now - t0, 1);
     return {
-      dx: event.clientX - start.x, dy: event.clientY - start.y,
+      y: event.clientY, dx: event.clientX - start.x, dy: event.clientY - start.y,
       vx: (event.clientX - x0) / time, vy: (event.clientY - y0) / time,
     };
   };
@@ -129,7 +129,7 @@ export function follow(el, { begin, move, end }) {
     const stop = (click) => { click.stopPropagation(); click.preventDefault(); };
     el.addEventListener('click', stop, { capture: true, once: true });
     setTimeout(() => el.removeEventListener('click', stop, { capture: true }), 60);
-    end(event.type === 'pointercancel' ? { ...at, vx: 0, vy: 0 } : at);
+    end(event.type === 'pointercancel' ? { ...at, vx: 0, vy: 0, cancelled: true } : at);
   };
   el.addEventListener('pointerup', over);
   el.addEventListener('pointercancel', over);
