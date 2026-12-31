@@ -178,16 +178,41 @@ impl Queue {
         Some(was_current)
     }
 
-    /// Moves an entry; the current track stays current.
+    /// Moves an entry to the index `to` (its index after the move); the current track stays
+    /// current. Returns whether anything moved. With shuffle on, the entry also follows its new
+    /// neighbour in the order to restore, as a track inserted there does.
     pub(crate) fn move_item(&mut self, from: usize, to: usize) -> bool {
         let len = self.entries.len();
-        if from >= len || to >= len {
+        if from >= len || to >= len || from == to {
             return false;
         }
         let current_uid = self.current().map(|e| e.uid);
         let e = self.entries.remove(from);
+        let uid = e.uid;
         self.entries.insert(to, e);
         self.current = current_uid.and_then(|u| self.index_of(u));
+        if self.shuffle {
+            self.original.retain(|u| *u != uid);
+            let place = |uid: u64| self.original.iter().position(|u| *u == uid);
+            let at = match to.checked_sub(1) {
+                Some(before) => place(self.entries[before].uid).map(|p| p + 1),
+                None => place(self.entries[1].uid),
+            };
+            self.original.insert(at.unwrap_or(self.original.len()), uid);
+        }
+        true
+    }
+
+    /// Removes what comes after the current entry (everything when there is none). Returns
+    /// whether there was anything.
+    pub(crate) fn clear_upcoming(&mut self) -> bool {
+        let keep = self.current.map_or(0, |c| c + 1);
+        if keep >= self.entries.len() {
+            return false;
+        }
+        for removed in self.entries.split_off(keep) {
+            self.original.retain(|u| *u != removed.uid);
+        }
         true
     }
 
@@ -412,10 +437,118 @@ mod tests {
         assert_eq!(ids(&q), vec![3, 4, 5, 1, 2]);
         assert_eq!(q.current().unwrap().track.id, 2);
         assert!(!q.move_item(0, 9));
+        assert!(!q.move_item(9, 0));
+        assert!(!q.move_item(2, 2), "nothing moved");
+        assert_eq!(ids(&q), vec![3, 4, 5, 1, 2]);
 
         q.clear();
         assert!(q.is_empty());
         assert_eq!(q.current_index(), None);
+    }
+
+    #[test]
+    fn moves_around_the_current_track() {
+        // (from, to), the order after it, where the current track (3) is then.
+        for ((from, to), order, current) in [
+            ((3, 4), [1, 2, 3, 5, 4], 2), // after it
+            ((4, 3), [1, 2, 3, 5, 4], 2), // play next
+            ((0, 1), [2, 1, 3, 4, 5], 2), // before it
+            ((0, 2), [2, 3, 1, 4, 5], 1), // across it, right after it
+            ((4, 0), [5, 1, 2, 3, 4], 3), // last to first
+            ((0, 4), [2, 3, 4, 5, 1], 1), // first to last
+            ((4, 2), [1, 2, 5, 3, 4], 3), // to its very place: it makes room
+            ((2, 0), [3, 1, 2, 4, 5], 0), // itself
+        ] {
+            let mut q = queue(5, 2);
+            assert!(q.move_item(from, to));
+            assert_eq!(ids(&q), order, "{from} -> {to}");
+            assert_eq!(q.current_index(), Some(current), "{from} -> {to}");
+            assert_eq!(q.current().unwrap().track.id, 3, "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn a_move_changes_what_follows_in_every_repeat_mode() {
+        let next = |q: &Queue, auto| q.peek_next(auto).map(|i| q.get(i).unwrap().track.id);
+        let mut q = queue(3, 2); // current: 3, the last
+        q.move_item(0, 2);
+        assert_eq!(next(&q, true), Some(1));
+
+        let mut q = queue(3, 2);
+        q.set_repeat(RepeatMode::All);
+        q.move_item(1, 0);
+        assert_eq!(next(&q, true), Some(2), "the new first one comes round");
+
+        let mut q = queue(3, 0);
+        q.set_repeat(RepeatMode::One);
+        q.move_item(2, 1);
+        assert_eq!(next(&q, true), Some(1), "the end replays the track");
+        assert_eq!(next(&q, false), Some(3));
+    }
+
+    #[test]
+    fn moves_while_shuffled_survive_unshuffle() {
+        let mut q = queue(6, 1); // current: 2
+        q.set_shuffle(true);
+        let at = |q: &Queue, id| ids(q).iter().position(|i| *i == id).unwrap();
+        // "Play next", twice: the last one asked for comes first.
+        q.move_item(at(&q, 6), 1);
+        q.move_item(at(&q, 1), 1);
+        assert_eq!(ids(&q)[..3], [2, 1, 6]);
+        // Dragged right after another one.
+        let (from, after) = (at(&q, 3), at(&q, 5));
+        q.move_item(from, if from < after { after } else { after + 1 });
+        q.set_shuffle(false);
+        assert_eq!(ids(&q), vec![2, 1, 6, 4, 5, 3]);
+        assert_eq!(q.current_index(), Some(0));
+
+        // To the front, before the current track.
+        let mut q = queue(4, 2);
+        q.set_shuffle(true);
+        q.move_item(at(&q, 1), 0);
+        q.set_shuffle(false);
+        assert_eq!(ids(&q), vec![2, 1, 3, 4]);
+        assert_eq!(q.current_index(), Some(2));
+    }
+
+    #[test]
+    fn one_of_two_copies_moves_alone() {
+        let mut q = Queue::new(7);
+        q.set(vec![t(1), t(2), t(1), t(3)], 0);
+        let second = q.get(2).unwrap().uid;
+        assert!(q.move_item(2, 3));
+        assert_eq!(ids(&q), vec![1, 2, 3, 1]);
+        assert_eq!(q.get(3).unwrap().uid, second);
+        assert_eq!(q.current_index(), Some(0), "the other copy still plays");
+    }
+
+    #[test]
+    fn clearing_what_comes_next_keeps_the_rest() {
+        let mut q = queue(5, 2);
+        assert!(q.clear_upcoming());
+        assert_eq!(ids(&q), vec![1, 2, 3]);
+        assert_eq!(q.current_index(), Some(2));
+        assert!(!q.clear_upcoming(), "nothing left to clear");
+
+        let mut q = queue(5, 2);
+        q.set_shuffle(true);
+        q.advance(false);
+        let played = {
+            let mut kept = ids(&q)[..2].to_vec();
+            kept.sort();
+            kept
+        };
+        assert!(q.clear_upcoming());
+        q.append(vec![t(9)]);
+        q.set_shuffle(false);
+        assert_eq!(ids(&q), [played, vec![9]].concat());
+
+        // Nothing is current: all of it is to come.
+        let mut q = queue(2, 1);
+        q.remove(1);
+        assert_eq!(q.current_index(), None);
+        assert!(q.clear_upcoming());
+        assert!(q.is_empty());
     }
 
     #[test]

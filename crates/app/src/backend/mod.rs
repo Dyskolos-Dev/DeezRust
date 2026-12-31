@@ -113,6 +113,14 @@ pub enum PlayerCommand {
     /// Jump to an index of the queue.
     JumpTo(usize),
     RemoveFromQueue(usize),
+    /// Move an entry of the queue; `to` is its index after the move. "Play next" for an entry
+    /// already queued is a move to right after the current track. Out of range: ignored.
+    MoveInQueue {
+        from: usize,
+        to: usize,
+    },
+    /// Remove what comes after the current track, which goes on.
+    ClearUpcoming,
     /// None = system default.
     SetOutputDevice(Option<String>),
 }

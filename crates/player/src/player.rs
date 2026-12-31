@@ -253,8 +253,14 @@ impl Player {
         self.send(Command::Remove(index));
     }
 
+    /// Moves a queue entry; `to` is its index after the move. Indices out of range are ignored.
     pub fn move_track(&self, from: usize, to: usize) {
         self.send(Command::Move { from, to });
+    }
+
+    /// Removes what comes after the current track, which goes on.
+    pub fn clear_upcoming(&self) {
+        self.send(Command::ClearUpcoming);
     }
 
     pub fn clear_queue(&self) {

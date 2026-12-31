@@ -259,15 +259,18 @@ async fn try_extend(shared: &Arc<Shared>, player: &Player) -> Result<(), Backend
             ..Mix::default()
         };
         let mut batch = session.mix_tracks(&mix).await;
+        // What the user just cleared does not come back at once.
+        let mut known = queue.clone();
+        known.extend(shared.cleared(&playing));
         if let (Ok(tracks), Some(last)) = (&batch, queue.iter().rfind(|t| !is_episode(t))) {
-            if fresh(tracks, &queue).is_empty() {
+            if fresh(tracks, &known).is_empty() {
                 // This mix has nothing new left: go on from where it led.
                 batch = session.track_mix(last.id).await;
             }
         }
         match batch {
             Ok(tracks) => {
-                let mut more = fresh(&tracks, &queue);
+                let mut more = fresh(&tracks, &known);
                 if more.is_empty() {
                     let recent = &queue[queue.len().saturating_sub(10)..];
                     more = fresh(&tracks, recent);

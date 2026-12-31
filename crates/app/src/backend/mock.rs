@@ -369,6 +369,25 @@ impl State {
                     _ => self.queue_events(),
                 }
             }
+            PlayerCommand::MoveInQueue { from, to } => {
+                let len = self.queue.len();
+                if from >= len || to >= len || from == to {
+                    return Vec::new();
+                }
+                let track = self.queue.remove(from);
+                self.queue.insert(to, track);
+                self.index = self.index.map(|i| match i {
+                    i if i == from => to,
+                    i if from < i && i <= to => i - 1,
+                    i if to <= i && i < from => i + 1,
+                    i => i,
+                });
+                self.queue_events()
+            }
+            PlayerCommand::ClearUpcoming => {
+                self.queue.truncate(self.index.map_or(0, |i| i + 1));
+                self.queue_events()
+            }
             PlayerCommand::SetOutputDevice(_) => Vec::new(),
         }
     }
@@ -1049,6 +1068,41 @@ mod tests {
             }
         }
         assert_eq!(changed.unwrap().id, tracks[2].id);
+    }
+
+    #[tokio::test]
+    async fn the_queue_can_be_edited() {
+        let b = backend();
+        let tracks: Vec<Track> = b.catalog.playlists[1].tracks[..5].to_vec();
+        for (from, to) in (0..6).flat_map(|from| (0..6).map(move |to| (from, to))) {
+            b.player(PlayerCommand::Play {
+                tracks: tracks.clone(),
+                start: 2,
+                mix: None,
+            })
+            .await
+            .unwrap();
+            b.player(PlayerCommand::Seek(5_000)).await.unwrap();
+            b.player(PlayerCommand::MoveInQueue { from, to })
+                .await
+                .unwrap();
+            let mut expected = tracks.clone();
+            if from < 5 && to < 5 {
+                let moved = expected.remove(from);
+                expected.insert(to, moved);
+            }
+            let s = b.state.lock().unwrap();
+            assert_eq!(s.queue, expected, "{from} -> {to}");
+            assert_eq!(s.current(), Some(&tracks[2]), "{from} -> {to}");
+            assert!(s.playing && s.position_ms >= 5_000, "it goes on");
+        }
+        b.player(PlayerCommand::MoveInQueue { from: 2, to: 1 })
+            .await
+            .unwrap();
+        b.player(PlayerCommand::ClearUpcoming).await.unwrap();
+        let s = b.state.lock().unwrap();
+        assert_eq!(s.queue, [tracks[0].clone(), tracks[2].clone()]);
+        assert_eq!((s.index, s.playing), (Some(1), true));
     }
 
     #[test]

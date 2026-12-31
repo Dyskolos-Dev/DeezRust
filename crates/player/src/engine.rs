@@ -55,6 +55,8 @@ pub(crate) enum Command {
         from: usize,
         to: usize,
     },
+    /// Removes what comes after the current track.
+    ClearUpcoming,
     Clear,
     SetShuffle(bool),
     SetRepeat(RepeatMode),
@@ -371,6 +373,16 @@ impl Engine {
             }
             Command::Move { from, to } => {
                 if self.queue.move_item(from, to) {
+                    // The last track is still heard: what now follows it plays, as with tracks
+                    // added then. Once stopped, moving does not start the music.
+                    if self.draining {
+                        self.continue_after_end();
+                    }
+                    self.emit_queue();
+                }
+            }
+            Command::ClearUpcoming => {
+                if self.queue.clear_upcoming() {
                     self.emit_queue();
                 }
             }
