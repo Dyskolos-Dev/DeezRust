@@ -9,12 +9,13 @@ use crate::pages::settings::SettingsMsg;
 use dz_core::settings::Remote as RemoteSettings;
 use dz_core::{Episode, Item};
 use dz_remote::{
-    Address, Answer, Command, Config, Device, Pairing, Query, Repeat, Request, Server, Source,
-    StartError, State,
+    Address, Answer, Command, Config, Device, Pairing, Place, Query, Repeat, Request, Server,
+    Source, StartError, State,
 };
 use iced::futures::future::BoxFuture;
 use iced::futures::stream;
 use iced::widget::qr_code;
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use tokio::sync::{mpsc, oneshot};
@@ -30,6 +31,8 @@ const SUCCESS: Duration = Duration::from_secs(3);
 /// A new code comes a little before the old one stops working: a scan takes a moment.
 const MARGIN: Duration = Duration::from_secs(3);
 const LONGEST_SEARCH: usize = 200;
+/// For the player to tell the queue after it was changed: past it, what waits goes on.
+const SETTLING: Duration = Duration::from_secs(1);
 /// The tracks given to phones that are remembered.
 const GIVEN: usize = 20_000;
 
@@ -108,6 +111,64 @@ impl<T> std::fmt::Debug for Slot<T> {
 }
 
 type Reply = Slot<oneshot::Sender<Answer>>;
+/// Tells a phone whether its order was done.
+type Done = oneshot::Sender<bool>;
+
+/// The orders of the phones that go by the queue. The player changes it a moment after it is
+/// asked to, and only then tells how it is: an order that comes in between would be checked
+/// against a queue that is no more. It waits, whoever asked for the change.
+#[derive(Default)]
+struct Orders {
+    /// How many times the player was asked to change the queue, and has not told it since.
+    asked: usize,
+    waiting: VecDeque<(Command, Option<Done>)>,
+    /// To answer once the queue is told, then once it is published.
+    done: Vec<(Done, bool)>,
+    ready: Vec<(Done, bool)>,
+    /// Counts the times it settled.
+    turn: u64,
+}
+
+impl Orders {
+    fn settled(&mut self) {
+        self.asked = 0;
+        self.turn += 1;
+        self.ready.append(&mut self.done);
+    }
+
+    fn give_up_later(&self) -> Task<Message> {
+        let turn = self.turn;
+        Task::perform(tokio::time::sleep(SETTLING), move |()| {
+            Message::Remote(RemoteMsg::GiveUp(turn))
+        })
+    }
+
+    /// Answers `reply` once the phones can see it.
+    fn answer(&mut self, reply: Option<Done>, done: bool) -> Task<Message> {
+        let Some(reply) = reply else {
+            return Task::none();
+        };
+        if self.asked == 0 {
+            self.ready.push((reply, done));
+            return Task::none();
+        }
+        self.done.push((reply, done));
+        self.give_up_later()
+    }
+}
+
+/// Goes by how the queue is numbered, or changes it: these keep their order.
+fn by_queue(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::JumpTo { .. }
+            | Command::RemoveFromQueue { .. }
+            | Command::MoveInQueue { .. }
+            | Command::ClearUpcoming { .. }
+            | Command::PlayNext(_)
+            | Command::Enqueue(_)
+    )
+}
 
 /// The user's own playlists, albums and artists, just loaded.
 #[derive(Debug, Clone)]
@@ -147,6 +208,10 @@ pub enum RemoteMsg {
     PlayFavourites(BackendResult<Vec<Track>>),
     /// From this track on.
     PlayAt(Source, Id, BackendResult<Vec<Track>>),
+    /// To add to the queue: next, or at its end.
+    AddAll(Option<Slot<Done>>, bool, BackendResult<Vec<Track>>),
+    /// The player did not tell the queue since this turn.
+    GiveUp(u64),
 }
 
 /// Why no phone can connect.
@@ -300,6 +365,7 @@ pub struct Remote {
     /// The shuffle a phone just asked for, until the player tells it is so: a list started right
     /// after must not undo it.
     shuffle: Option<bool>,
+    orders: Orders,
 }
 
 impl Remote {
@@ -318,6 +384,7 @@ impl Remote {
             published: None,
             queue: None,
             shuffle: None,
+            orders: Orders::default(),
         }
     }
 
@@ -335,6 +402,7 @@ impl Remote {
         self.devices.clear();
         self.invite = None;
         self.published = None;
+        self.orders.waiting.clear();
         self.status = Status::Off;
     }
 
@@ -348,6 +416,20 @@ impl Remote {
         self.queue = None;
     }
 
+    /// The player is asked for `command`, by a phone or here.
+    pub fn player_asked(&mut self, command: &PlayerCommand, playback: &Playback) {
+        let total = playback.queue.len();
+        let changes = match command {
+            PlayerCommand::Enqueue(tracks) | PlayerCommand::PlayNext(tracks) => !tracks.is_empty(),
+            PlayerCommand::JumpTo(index) | PlayerCommand::RemoveFromQueue(index) => *index < total,
+            PlayerCommand::MoveInQueue { from, to } => from != to && *from.max(to) < total,
+            PlayerCommand::ClearUpcoming => playback.index.map_or(0, |i| i + 1) < total,
+            PlayerCommand::Play { .. } | PlayerCommand::SetShuffle(_) => true,
+            _ => false,
+        };
+        self.orders.asked += usize::from(changes);
+    }
+
     /// The player told its shuffle.
     pub fn shuffle_told(&mut self) {
         self.shuffle = None;
@@ -356,6 +438,7 @@ impl Remote {
     /// Forgets what the account gave.
     pub fn signed_out(&mut self) {
         self.given = Given::default();
+        self.orders.waiting.clear();
     }
 
     /// The port typed in the settings, when it is one.
@@ -752,6 +835,14 @@ impl App {
                 self.play_favourites(tracks)
             }
             RemoteMsg::PlayAt(source, track, tracks) => self.play_at(&source, track, tracks),
+            RemoteMsg::AddAll(reply, next, tracks) => {
+                self.add(reply.and_then(|r| r.take()), next, tracks)
+            }
+            RemoteMsg::GiveUp(turn) if turn == self.remote.orders.turn => {
+                self.remote.orders.settled();
+                self.run_waiting()
+            }
+            RemoteMsg::GiveUp(_) => Task::none(),
         }
     }
 
@@ -770,12 +861,15 @@ impl App {
         }
         let state = self.remote_state();
         let remote = &mut self.remote;
-        if remote.published.as_ref().is_some_and(|p| same(p, &state)) {
-            return;
+        if !remote.published.as_ref().is_some_and(|p| same(p, &state)) {
+            if let Some(link) = &remote.link {
+                link.publish(state.clone());
+                remote.published = Some(state);
+            }
         }
-        if let Some(link) = &remote.link {
-            link.publish(state.clone());
-            remote.published = Some(state);
+        for (reply, done) in remote.orders.ready.drain(..) {
+            // The phone may have left.
+            let _ = reply.send(done);
         }
     }
 
@@ -833,9 +927,12 @@ impl App {
                 Task::none()
             }
             Request::Command(command) if matches!(self.session, Session::LoggedIn(_)) => {
-                self.on_remote_command(command)
+                self.on_order(command, None)
             }
-            Request::Command(_) => Task::none(),
+            Request::Order { command, reply } if matches!(self.session, Session::LoggedIn(_)) => {
+                self.on_order(command, Some(reply))
+            }
+            Request::Command(_) | Request::Order { .. } => Task::none(),
             Request::Query { query, reply } => {
                 let reply = Slot::new(reply);
                 if !matches!(self.session, Session::LoggedIn(_)) {
@@ -848,7 +945,47 @@ impl App {
         }
     }
 
-    fn on_remote_command(&mut self, command: Command) -> Task<Message> {
+    fn on_order(&mut self, command: Command, reply: Option<Done>) -> Task<Message> {
+        let orders = &mut self.remote.orders;
+        if by_queue(&command) && (orders.asked > 0 || !orders.waiting.is_empty()) {
+            orders.waiting.push_back((command, reply));
+            return orders.give_up_later();
+        }
+        self.carry_out(command, reply)
+    }
+
+    fn carry_out(&mut self, command: Command, reply: Option<Done>) -> Task<Message> {
+        if let Command::AddAll { source, next } = command {
+            return self.add_all(source, next, reply);
+        }
+        let task = self.on_remote_command(command);
+        let answer = self.remote.orders.answer(reply, task.is_some());
+        Task::batch([task.unwrap_or_else(Task::none), answer])
+    }
+
+    /// The player told its queue: what waited for it goes on.
+    pub(super) fn queue_told(&mut self) -> Task<Message> {
+        let orders = &mut self.remote.orders;
+        orders.asked = orders.asked.saturating_sub(1);
+        if orders.asked == 0 {
+            orders.settled();
+        }
+        self.run_waiting()
+    }
+
+    fn run_waiting(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        while self.remote.orders.asked == 0 {
+            let Some((command, reply)) = self.remote.orders.waiting.pop_front() else {
+                break;
+            };
+            tasks.push(self.carry_out(command, reply));
+        }
+        Task::batch(tasks)
+    }
+
+    /// None when it is refused: out of date, unknown, or already so.
+    fn on_remote_command(&mut self, command: Command) -> Option<Task<Message>> {
         let queued = |app: &App, index: usize, track: Id| {
             let there = app.playback.queue.get(index);
             there.is_some_and(|t| t.id == track)
@@ -865,7 +1002,7 @@ impl App {
                 let muted = self.playback.muted_from.is_some();
                 // At zero already, muting would make it audible.
                 if on == muted || (on && self.playback.volume <= 0.001) {
-                    return Task::none();
+                    return None;
                 }
                 Message::ToggleMute
             }
@@ -882,7 +1019,7 @@ impl App {
             Command::SetFavourite(id, on) if on != self.favourite_ids.contains(&id) => {
                 match self.known_track(id) {
                     Some(track) if !is_episode(&track) => Message::ToggleFavourite(track),
-                    _ => return Task::none(),
+                    _ => return None,
                 }
             }
             Command::JumpTo { index, track } if queued(self, index, track) => {
@@ -891,23 +1028,92 @@ impl App {
             Command::RemoveFromQueue { index, track } if queued(self, index, track) => {
                 Message::Player(PlayerCommand::RemoveFromQueue(index))
             }
-            Command::Start(source) => return self.start_source(source),
-            Command::StartAt { source, track } => return self.start_at(source, track),
-            Command::PlayNext(id) => match self.known_track(id) {
-                Some(track) => Message::Player(PlayerCommand::PlayNext(vec![track])),
-                None => return Task::none(),
-            },
-            Command::Enqueue(id) => match self.known_track(id) {
-                Some(track) => Message::Player(PlayerCommand::Enqueue(vec![track])),
-                None => return Task::none(),
-            },
+            Command::MoveInQueue { index, track, to }
+                if queued(self, index, track) && self.playback.index != Some(index) =>
+            {
+                if matches!(to, Place::After { index, track } if !queued(self, index, track)) {
+                    return None;
+                }
+                let playback = &self.playback;
+                let to = to.index(index, playback.index, playback.queue.len());
+                if to == index {
+                    return Some(Task::none());
+                }
+                Message::Player(PlayerCommand::MoveInQueue { from: index, to })
+            }
+            Command::ClearUpcoming { playing, total }
+                if total == self.playback.queue.len()
+                    && playing.map(|(index, _)| index) == self.playback.index
+                    && playing.is_none_or(|(index, track)| queued(self, index, track)) =>
+            {
+                Message::Player(PlayerCommand::ClearUpcoming)
+            }
+            Command::Start(source) => return Some(self.start_source(source)),
+            Command::StartAt { source, track } => return Some(self.start_at(source, track)),
+            Command::PlayNext(id) => {
+                Message::Player(PlayerCommand::PlayNext(vec![self.known_track(id)?]))
+            }
+            Command::Enqueue(id) => {
+                Message::Player(PlayerCommand::Enqueue(vec![self.known_track(id)?]))
+            }
             // Out of date, or already so.
             Command::SetVolume(_)
             | Command::SetFavourite(..)
             | Command::JumpTo { .. }
-            | Command::RemoveFromQueue { .. } => return Task::none(),
+            | Command::RemoveFromQueue { .. }
+            | Command::MoveInQueue { .. }
+            | Command::ClearUpcoming { .. } => return None,
+            Command::AddAll { source, next } => return Some(self.add_all(source, next, None)),
         };
-        self.update(message)
+        Some(self.update(message))
+    }
+
+    /// Adds a whole list to the queue, in the order of its page. Not Flow: it has no end.
+    fn add_all(&mut self, source: Source, next: bool, reply: Option<Done>) -> Task<Message> {
+        if source == Source::Flow || !self.knows(&source) {
+            return self.remote.orders.answer(reply, false);
+        }
+        if let Some(tracks) = self.loaded_tracks(&source) {
+            return self.add(reply, next, Ok(tracks));
+        }
+        let Some(tracks) = self.load_tracks(&source) else {
+            return self.remote.orders.answer(reply, false);
+        };
+        let reply = reply.map(Slot::new);
+        Task::perform(tracks, move |r| {
+            Message::Remote(RemoteMsg::AddAll(reply.clone(), next, r))
+        })
+    }
+
+    fn add(
+        &mut self,
+        reply: Option<Done>,
+        next: bool,
+        tracks: BackendResult<Vec<Track>>,
+    ) -> Task<Message> {
+        // The phone tells that it failed.
+        let tracks = tracks.unwrap_or_default();
+        if tracks.is_empty() {
+            return self.remote.orders.answer(reply, false);
+        }
+        let command = if next {
+            PlayerCommand::PlayNext(tracks)
+        } else {
+            PlayerCommand::Enqueue(tracks)
+        };
+        let task = self.update(Message::Player(command));
+        Task::batch([task, self.remote.orders.answer(reply, true)])
+    }
+
+    /// Whether a phone was given it, or may have been.
+    fn knows(&self, source: &Source) -> bool {
+        match *source {
+            Source::Flow | Source::Favourites => true,
+            Source::Track(id) => self.known_track(id).is_some(),
+            Source::Album(id) => self.knows_album(id),
+            Source::Playlist(id) => self.knows_playlist(id),
+            Source::Artist(id) => self.knows_artist(id),
+        }
     }
 
     /// As the phone asked, or as it is.
@@ -948,14 +1154,10 @@ impl App {
 
     /// Plays a list from one of its tracks, as a double click on its page does.
     fn start_at(&mut self, source: Source, track: Id) -> Task<Message> {
-        let known = match source {
-            Source::Flow | Source::Favourites => true,
-            Source::Track(_) => return self.start_source(source),
-            Source::Album(id) => self.knows_album(id),
-            Source::Playlist(id) => self.knows_playlist(id),
-            Source::Artist(id) => self.knows_artist(id),
-        };
-        if !known {
+        if matches!(source, Source::Track(_)) {
+            return self.start_source(source);
+        }
+        if !self.knows(&source) {
             return Task::none();
         }
         if let Some(tracks) = self.loaded_tracks(&source) {

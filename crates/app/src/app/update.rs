@@ -601,6 +601,7 @@ impl App {
                 .as_deref()
                 .is_some_and(crate::ui::widgets::cover::is_flow_id);
         }
+        self.remote.player_asked(&command, &self.playback);
         Task::perform(self.backend.player(command), Message::Done)
     }
 
@@ -1412,7 +1413,7 @@ impl App {
                     self.remote.queue_changed();
                 }
                 self.playback.index = index;
-                Task::none()
+                self.queue_told()
             }
             PlayerEvent::Volume(volume) => {
                 self.playback.volume = volume;

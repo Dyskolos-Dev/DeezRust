@@ -1,5 +1,7 @@
 // What DeezRust shows, and what the finger just asked for and DeezRust has not answered yet.
-import { send } from './link.js';
+import { toast } from './dom.js';
+import { ask, send, status } from './link.js';
+import { t } from './texts.js';
 
 const server = {
   track: null, favourite: false, playing: false, duration: 0, volume: 0, muted: false,
@@ -8,6 +10,10 @@ const server = {
 };
 /** Held for a moment: name → {value, timer}. */
 const held = new Map();
+/** The changes to the queue that DeezRust has not answered: shown over the queue it told. */
+const edits = new Set();
+/** The queue and the index with them; null when it has to be made again. */
+let edited = null;
 let watchers = [];
 let position = { ms: 0, at: performance.now() };
 /** Runs out when DeezRust did not follow a seek. */
@@ -20,13 +26,24 @@ export const isKnown = () => known;
 export const watch = (run) => { watchers.push(run); };
 const changed = () => watchers.forEach((run) => run());
 
-export const get = (name) => (held.has(name) ? held.get(name).value : server[name]);
+/** Each change finds its entry again, or leaves the queue alone: it may be in there already. */
+function seen() {
+  if (!edited) {
+    edited = { queue: server.queue, index: server.index };
+    for (const edit of edits) edited = edit(edited) || edited;
+  }
+  return edited;
+}
 
-/** Volumes come back rounded; tracks and queues, as other objects. */
+export function get(name) {
+  if (held.has(name)) return held.get(name).value;
+  return name === 'queue' || name === 'index' ? seen()[name] : server[name];
+}
+
+/** Volumes come back rounded; tracks, as other objects. */
 function same(a, b) {
   if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) <= 6;
-  const alike = (name) => a?.[name] !== undefined && a[name] === b?.[name];
-  return a === b || alike('id') || alike('total');
+  return a === b || (a?.id !== undefined && a.id === b?.id);
 }
 
 /** Shows `values` at once; DeezRust has `time` milliseconds to agree, or they are taken back. */
@@ -43,6 +60,7 @@ export function hold(values, time = 2500) {
 export function receive({ t: _, position: ms, ...values }) {
   known = true;
   Object.assign(server, values);
+  edited = null;
   for (const name of Object.keys(values)) {
     if (held.has(name) && same(held.get(name).value, server[name])) {
       clearTimeout(held.get(name).timer);
@@ -73,6 +91,46 @@ export function getPosition(moving = get('playing')) {
 export function entry(index) {
   const { start, tracks } = get('queue');
   return tracks[index - start] ?? null;
+}
+
+const isThere = ({ start, tracks }, index, id) => tracks[index - start]?.id === id;
+
+/**
+ * Changes the queue: `edit` makes the one to show, or null when it does not apply; `message` asks
+ * DeezRust, which knows better. When it refuses, everything is back where it was.
+ */
+async function change(message, edit) {
+  const now = { queue: get('queue'), index: get('index') };
+  const next = edit(now);
+  if (!next || status !== 'on') return false;
+  // A jump DeezRust has not told yet is numbered as before.
+  if (held.has('index')) held.get('index').value = next.index;
+  edits.add(edit);
+  edited = null;
+  const answer = ask(message);
+  changed();
+  const { done } = await answer;
+  edits.delete(edit);
+  edited = null;
+  changed();
+  if (!done && status === 'on') toast(t('queueChanged'), 'alert');
+  return Boolean(done);
+}
+
+/** The queue with the entry `index` elsewhere: see `Place` in src/api.rs. */
+function placed({ queue, index: playing }, index, id, to) {
+  const { start, total, tracks } = queue;
+  if (index === playing || !isThere(queue, index, id)) return null;
+  if (to.after && !isThere(queue, to.after.index, to.after.track)) return null;
+  const first = playing === null ? 0 : playing + 1;
+  const gap = to === 'next' ? first : to === 'last' ? total : Math.max(to.after.index + 1, first);
+  const at = index < gap ? gap - 1 : gap;
+  const list = [...tracks];
+  const [track] = list.splice(index - start, 1);
+  // Beyond what we have of it, it is out of sight.
+  if (at - start <= list.length && (at < total - 1 || start + tracks.length === total)) list.splice(at - start, 0, track);
+  const moved = playing === null ? null : playing - (index < playing ? 1 : 0) + (at < playing ? 1 : 0);
+  return { queue: { start, total, tracks: list }, index: moved };
 }
 
 export const actions = {
@@ -121,9 +179,10 @@ export const actions = {
     }
     return true;
   },
-  jump(index) {
+  /** `id`: the track that was shown there. */
+  jump(index, id = entry(index)?.id) {
     const track = entry(index);
-    return track !== null && actions.move(index, { t: 'jump', index, track: track.id });
+    return track !== null && track.id === id && actions.move(index, { t: 'jump', index, track: track.id });
   },
   next() {
     return actions.move((get('index') ?? -1) + 1, { t: 'next' });
@@ -137,15 +196,24 @@ export const actions = {
     }
     return actions.move(index - 1, { t: 'previous' });
   },
-  remove(index) {
-    const track = entry(index);
-    if (!track || !send({ t: 'remove', index, track: track.id })) return false;
-    const { start, total, tracks } = get('queue');
-    const queue = { start, total: total - 1, tracks: tracks.filter((_, i) => i !== index - start) };
-    const at = get('index');
-    hold({ queue, index: at !== null && index < at ? at - 1 : at });
-    return true;
+  // These resolve with whether it was done.
+  remove(index, id) {
+    return change({ t: 'remove', index, track: id }, ({ queue, index: at }) => isThere(queue, index, id) && {
+      queue: { start: queue.start, total: queue.total - 1, tracks: queue.tracks.filter((_, i) => i !== index - queue.start) },
+      index: at !== null && index < at ? at - 1 : at,
+    });
   },
+  /** `to`: 'next', 'last', or `{after: {index, track}}`. */
+  place: (index, id, to) => change({ t: 'place', index, track: id, to }, (now) => placed(now, index, id, to)),
+  clear() {
+    const { total } = get('queue');
+    const index = get('index');
+    const playing = index === null ? null : { index, track: entry(index)?.id };
+    return change({ t: 'clear', playing, total }, ({ queue, index: at }) => at === index && queue.total === total && {
+      queue: { start: queue.start, total: at === null ? 0 : at + 1, tracks: at === null ? [] : queue.tracks.slice(0, at + 1 - queue.start) }, index: at,
+    });
+  },
+  addAll: async (source, next) => Boolean((await ask({ t: 'addAll', source, next })).done),
   start: (source) => send({ t: 'start', source }),
   startAt: (source, track) => send({ t: 'startAt', source, track }),
   playNext: (track) => send({ t: 'playNext', track }),

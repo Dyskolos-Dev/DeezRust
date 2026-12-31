@@ -1,6 +1,6 @@
 //! What goes over the network, in JSON: types of our own, which hold only what the phone shows.
 //! The ids are strings: some do not fit a JavaScript number.
-use crate::api::{Answer, Command, Language, Query, Repeat, Source, State};
+use crate::api::{Answer, Command, Language, Place, Query, Repeat, Source, State};
 use crate::devices::Proof;
 use dz_core::{Album, Artist, ArtistRef, Id, Picture, Playlist, Track};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -85,8 +85,26 @@ enum Message {
         track: WireId,
     },
     Remove {
+        /// The phone wants to know if it was done; pages of 1.3.0 do not ask.
+        id: Option<u32>,
         index: usize,
         track: WireId,
+    },
+    Place {
+        id: u32,
+        index: usize,
+        track: WireId,
+        to: To,
+    },
+    Clear {
+        id: u32,
+        playing: Option<Entry>,
+        total: usize,
+    },
+    AddAll {
+        id: u32,
+        source: From,
+        next: bool,
     },
     Start {
         source: From,
@@ -121,8 +139,13 @@ pub enum Wanted {
     Home,
     Move,
     Forget,
-    Join { id: String, yes: bool },
+    Join {
+        id: String,
+        yes: bool,
+    },
     Command(Command),
+    /// A command to answer.
+    Order(u32, Command),
     Query(u32, Query),
 }
 
@@ -133,6 +156,34 @@ impl<'de> Deserialize<'de> for WireId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         text.parse().map(WireId).map_err(serde::de::Error::custom)
+    }
+}
+
+/// An entry of the queue, as the phone saw it.
+#[derive(Debug, Clone, Copy, Deserialize)]
+struct Entry {
+    index: usize,
+    track: WireId,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum To {
+    Next,
+    After(Entry),
+    Last,
+}
+
+impl To {
+    fn place(self) -> Place {
+        match self {
+            To::Next => Place::Next,
+            To::After(entry) => Place::After {
+                index: entry.index,
+                track: entry.track.0,
+            },
+            To::Last => Place::Last,
+        }
     }
 }
 
@@ -207,10 +258,33 @@ pub fn read(text: &str) -> Option<Wanted> {
             index,
             track: track.0,
         },
-        Message::Remove { index, track } => Command::RemoveFromQueue {
+        Message::Remove { id, index, track } => {
+            let track = track.0;
+            let command = Command::RemoveFromQueue { index, track };
+            return Some(match id {
+                Some(id) => Wanted::Order(id, command),
+                None => Wanted::Command(command),
+            });
+        }
+        Message::Place {
+            id,
             index,
-            track: track.0,
-        },
+            track,
+            to,
+        } => {
+            let (track, to) = (track.0, to.place());
+            let command = Command::MoveInQueue { index, track, to };
+            return Some(Wanted::Order(id, command));
+        }
+        Message::Clear { id, playing, total } => {
+            let playing = playing.map(|entry| (entry.index, entry.track.0));
+            let command = Command::ClearUpcoming { playing, total };
+            return Some(Wanted::Order(id, command));
+        }
+        Message::AddAll { id, source, next } => {
+            let source = source.source();
+            return Some(Wanted::Order(id, Command::AddAll { source, next }));
+        }
         Message::Start { source } => Command::Start(source.source()),
         Message::StartAt { source, track } => Command::StartAt {
             source: source.source(),
@@ -415,6 +489,11 @@ pub fn answer(id: u32, answer: Option<Answer>) -> String {
     message["t"] = "answer".into();
     message["id"] = id.into();
     message.to_string()
+}
+
+/// Whether the order `id` was done.
+pub fn done(id: u32, done: bool) -> String {
+    json!({"t": "answer", "id": id, "done": done}).to_string()
 }
 
 pub fn language(language: Language) -> &'static str {
@@ -734,9 +813,38 @@ mod tests {
         }
     }
 
+    /// Moving an entry, then looking where it is.
+    #[test]
+    fn a_place_is_where_it_says() {
+        let after = |index| Place::After { index, track: 0 };
+        for (from, to, playing, expected) in [
+            (5, Place::Next, Some(2), [0, 1, 2, 5, 3, 4, 6]),
+            (1, Place::Next, Some(2), [0, 2, 1, 3, 4, 5, 6]),
+            (5, Place::Next, None, [5, 0, 1, 2, 3, 4, 6]),
+            (3, Place::Last, Some(2), [0, 1, 2, 4, 5, 6, 3]),
+            (6, Place::Last, Some(2), [0, 1, 2, 3, 4, 5, 6]),
+            (3, after(5), Some(2), [0, 1, 2, 4, 5, 3, 6]),
+            (6, after(3), Some(2), [0, 1, 2, 3, 6, 4, 5]),
+            (4, after(3), Some(2), [0, 1, 2, 3, 4, 5, 6]),
+            // What was above it has been played since: still to be heard.
+            (6, after(1), Some(4), [0, 1, 2, 3, 4, 6, 5]),
+        ] {
+            let mut queue: Vec<_> = (0..7).collect();
+            let entry = queue.remove(from);
+            queue.insert(to.index(from, playing, 7), entry);
+            assert_eq!(queue, expected, "{from} to {to:?}, playing {playing:?}");
+        }
+    }
+
     #[test]
     fn messages_are_read() {
         let command = |c| Some(Wanted::Command(c));
+        let order = |id, c| Some(Wanted::Order(id, c));
+        let moved = |to| Command::MoveInQueue {
+            index: 4,
+            track: 5,
+            to,
+        };
         let cases = [
             (r#"{"t":"ping"}"#, Some(Wanted::Pong)),
             (r#"{"t":"seek","ms":1500}"#, command(Command::Seek(1500))),
@@ -770,6 +878,67 @@ mod tests {
             (r#"{"t":"seek","ms":-1}"#, None),
             (r#"{"t":"volume","value":1e99}"#, None),
             (r#"{"t":"remove","index":0,"track":"x"}"#, None),
+            // As a page of 1.3.0 says it, then as this one does.
+            (
+                r#"{"t":"remove","index":2,"track":"5"}"#,
+                command(Command::RemoveFromQueue { index: 2, track: 5 }),
+            ),
+            (
+                r#"{"t":"remove","id":9,"index":2,"track":"5"}"#,
+                order(9, Command::RemoveFromQueue { index: 2, track: 5 }),
+            ),
+            (
+                r#"{"t":"place","id":1,"index":4,"track":"5","to":"next"}"#,
+                order(1, moved(Place::Next)),
+            ),
+            (
+                r#"{"t":"place","id":1,"index":4,"track":"5","to":"last"}"#,
+                order(1, moved(Place::Last)),
+            ),
+            (
+                r#"{"t":"place","id":1,"index":4,"track":"5","to":{"after":{"index":7,"track":"8"}}}"#,
+                order(1, moved(Place::After { index: 7, track: 8 })),
+            ),
+            (
+                r#"{"t":"place","id":1,"index":4,"track":"5","to":"first"}"#,
+                None,
+            ),
+            (
+                r#"{"t":"place","id":1,"index":4,"track":"5","to":{"after":{"index":7}}}"#,
+                None,
+            ),
+            (r#"{"t":"place","index":4,"track":"5","to":"next"}"#, None),
+            (
+                r#"{"t":"clear","id":2,"playing":{"index":3,"track":"8"},"total":9}"#,
+                order(
+                    2,
+                    Command::ClearUpcoming {
+                        playing: Some((3, 8)),
+                        total: 9,
+                    },
+                ),
+            ),
+            (
+                r#"{"t":"clear","id":2,"playing":null,"total":9}"#,
+                order(
+                    2,
+                    Command::ClearUpcoming {
+                        playing: None,
+                        total: 9,
+                    },
+                ),
+            ),
+            (r#"{"t":"clear","id":2}"#, None),
+            (
+                r#"{"t":"addAll","id":3,"source":{"kind":"playlist","id":"12"},"next":true}"#,
+                order(
+                    3,
+                    Command::AddAll {
+                        source: Source::Playlist(12),
+                        next: true,
+                    },
+                ),
+            ),
             (r#"{"t":"hello","device":"a","proof":"b"}"#, None),
             (r#"{"t":"move"}"#, Some(Wanted::Move)),
             (r#"{"t":"quit"}"#, None),

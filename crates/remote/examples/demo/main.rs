@@ -2,7 +2,8 @@
 //!
 //! Scan the code, or open the address in a browser. The player answers what the phone asks. Lines
 //! typed here show the other states; `help` lists them. `--port <n>` and `--english` change the
-//! defaults; `--idle` starts with nothing playing, `--no-name` without a name on the network.
+//! defaults; `--idle` starts with nothing playing, `--long` in the middle of 600 tracks, `--no-name` without a
+//! name on the network.
 mod covers;
 
 use dz_core::{
@@ -421,7 +422,8 @@ impl Player {
         }
     }
 
-    fn run(&mut self, command: Command) {
+    /// False when it was refused.
+    fn run(&mut self, command: Command) -> bool {
         self.tick();
         let is = |queue: &[Track], index: usize, id| queue.get(index).is_some_and(|t| t.id == id);
         match command {
@@ -456,12 +458,43 @@ impl Player {
                     _ => {}
                 }
             }
-            Command::JumpTo { .. } | Command::RemoveFromQueue { .. } => {}
+            Command::MoveInQueue { index, track, to }
+                if is(&self.state.queue, index, track)
+                    && self.state.index != Some(index)
+                    && !matches!(to, Place::After { index, track } if !is(&self.state.queue, index, track)) =>
+            {
+                let playing = self.state.index;
+                let queue = Arc::make_mut(&mut self.state.queue);
+                let to = to.index(index, playing, queue.len());
+                let track = queue.remove(index);
+                queue.insert(to, track);
+                self.state.index =
+                    playing.map(|i| i - usize::from(index < i) + usize::from(to < i));
+            }
+            Command::ClearUpcoming { playing, total }
+                if total == self.state.queue.len()
+                    && playing.map(|(i, _)| i) == self.state.index
+                    && playing.is_none_or(|(i, id)| is(&self.state.queue, i, id)) =>
+            {
+                Arc::make_mut(&mut self.state.queue).truncate(playing.map_or(0, |(i, _)| i + 1));
+            }
+            Command::AddAll { source, next } => {
+                let tracks = self.music.tracks_of(&source);
+                let queue = Arc::make_mut(&mut self.state.queue);
+                let first = self.state.index.map_or(0, |i| i + 1);
+                let at = if next { first } else { queue.len() };
+                queue.splice(at..at, tracks);
+            }
+            Command::JumpTo { .. }
+            | Command::RemoveFromQueue { .. }
+            | Command::MoveInQueue { .. }
+            | Command::ClearUpcoming { .. } => return false,
             Command::Start(source) => self.play_all(source, None),
             Command::StartAt { source, track } => self.play_all(source, Some(track)),
             Command::PlayNext(id) => self.insert(id, true),
             Command::Enqueue(id) => self.insert(id, false),
         }
+        true
     }
 
     fn state(&mut self) -> State {
@@ -543,8 +576,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut typing = true;
+    if has("--long") {
+        let long = music.tracks.iter().cycle().take(600).cloned().collect();
+        player.state.queue = Arc::new(long);
+        player.go(120);
+    }
     let mut known = server.devices().len();
     loop {
+        let mut answer = None;
         tokio::select! {
             _ = tick.tick() => {}
             line = lines.next_line(), if typing => match line.ok().flatten().as_deref().map(str::trim) {
@@ -569,6 +608,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("{command:?}");
                     player.run(command);
                 }
+                Some(Request::Order { command, reply }) => {
+                    println!("{command:?}");
+                    answer = Some((reply, player.run(command)));
+                }
                 Some(Request::Query { query, reply }) => {
                     println!("{query:?}");
                     let music = music.clone();
@@ -592,5 +635,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             expires_at = show_code(&server, false);
         }
         server.publish(player.state());
+        // After what it changed.
+        if let Some((reply, done)) = answer {
+            println!("{}", if done { "done" } else { "refused" });
+            let _ = reply.send(done);
+        }
     }
 }
