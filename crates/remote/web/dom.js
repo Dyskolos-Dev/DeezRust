@@ -16,6 +16,8 @@ export const $ = (selector, root = document) => root.querySelector(selector);
  */
 export function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
+  // Otherwise, in a form, the first one is what the Enter key presses.
+  if (tag === 'button') el.type = 'button';
   for (const [name, value] of Object.entries(props)) {
     if (value === undefined || value === null || value === false) continue;
     if (name === 'class') el.className = value;
