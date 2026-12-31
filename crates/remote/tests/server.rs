@@ -177,6 +177,16 @@ impl Phone {
         json!({"t": "pair", "proof": hex(&sign(code.as_bytes(), "pair", &self.nonce)), "before": null})
     }
 
+    /// Asks for a code for the home screen, and uncovers it.
+    async fn home_code(&mut self, paired: &Paired) -> String {
+        self.say(json!({"t": "home"})).await;
+        let home = self.hear_a("home").await;
+        let nonce = unhex(home["nonce"].as_str().unwrap());
+        let mask = sign(&Sha256::digest(&paired.secret), "home", &nonce);
+        let hidden = unhex(home["code"].as_str().unwrap());
+        String::from_utf8(xor(&hidden, &mask)).unwrap()
+    }
+
     async fn pair(port: u16, code: &str) -> (Self, Paired) {
         let mut phone = Self::connect(port).await;
         phone.say(phone.pair_message(code)).await;
@@ -476,17 +486,17 @@ async fn the_home_screen_gets_a_way_in_of_its_own() {
     let (server, _requests) = start(dir.path()).await;
     let (code, port) = invite(&server);
     let (mut phone, paired) = Phone::pair(port, &code).await;
-    phone.say(json!({"t": "home"})).await;
-    let code = phone.hear_a("home").await["code"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let code = phone.home_code(&paired).await;
     // The app closes its own code: this one stays.
     server.cancel_invitation();
     let (_at_home, home) = Phone::pair(port, &code).await;
     assert_eq!(home.device, paired.device);
     assert_ne!(home.secret, paired.secret);
     assert_eq!(server.devices().len(), 1);
+    // Each of its two secrets uncovers what is said to who holds it.
+    let mut at_home = Phone::come_back(port, &home).await;
+    let code = at_home.home_code(&home).await;
+    Phone::pair(port, &code).await;
 }
 
 #[tokio::test]
@@ -541,6 +551,8 @@ async fn no_secret_goes_over_the_network_nor_to_the_logs() {
     phone.hear_a("answer").await;
     let mut back = Phone::come_back(port, &paired).await;
     back.hear_a("state").await;
+    let home = back.home_code(&paired).await;
+    assert_eq!(home.len(), code.len());
     server.remove(&paired.device);
     phone.hear_a("removed").await;
 
@@ -549,7 +561,7 @@ async fn no_secret_goes_over_the_network_nor_to_the_logs() {
     assert!(log.contains("a phone was paired"), "{log}");
     let secret = hex(&paired.secret);
     for (place, text) in [("wire", &phone.heard), ("wire", &back.heard), ("log", &log)] {
-        for hidden in ["SECRET", code.as_str(), secret.as_str()] {
+        for hidden in ["SECRET", code.as_str(), home.as_str(), secret.as_str()] {
             assert!(!text.contains(hidden), "{hidden} on the {place}");
         }
     }

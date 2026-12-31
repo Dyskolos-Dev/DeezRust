@@ -1,5 +1,5 @@
 // The connection to DeezRust: pairing, coming back by itself, questions and orders.
-import { helloProof, pairProof, uncover, unhex } from './crypto.js';
+import { helloProof, pairProof, uncover, uncoverHome, unhex } from './crypto.js';
 
 const KEPT = 'deezrust.remote';
 const CODE = /^[0-9a-hjkmnp-tv-z]{26}$/;
@@ -196,7 +196,7 @@ function receive(message) {
       handler.state(message);
       break;
     case 'home':
-      handler.home(message.code);
+      handler.home(uncoverHome(kept.secret, unhex(message.nonce), message.code));
       break;
     case 'answer':
       questions.get(message.id)?.answer(message);

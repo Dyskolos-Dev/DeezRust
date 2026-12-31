@@ -331,8 +331,9 @@ pub fn welcome(computer: &str, build: &str) -> String {
     json!({"t": "welcome", "computer": short(computer), "build": build}).to_string()
 }
 
-pub fn home(code: &str) -> String {
-    json!({"t": "home", "code": code}).to_string()
+/// `code` is hidden: see [`crate::crypto::hide`].
+pub fn home(nonce: &str, code: &str) -> String {
+    json!({"t": "home", "nonce": nonce, "code": code}).to_string()
 }
 
 pub const PONG: &str = r#"{"t":"pong"}"#;

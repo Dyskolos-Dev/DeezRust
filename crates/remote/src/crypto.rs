@@ -8,7 +8,10 @@
 //!   `HMAC(code, "secret" + nonce)`: only who saw the QR can read it.
 //! - Coming back: the server keeps `hash = SHA-256(secret)`. The phone sends
 //!   `secret XOR HMAC(hash, "hello" + nonce)`; the server uncovers the secret, and hashes it. It is
-//!   how SCRAM (RFC 5802) goes about it: the file of hashes is not enough to come in.
+//!   how SCRAM (RFC 5802) goes about it: the file of hashes is not enough to come in (with it and
+//!   a connection that was listened to, the secret can be found).
+//! - A code for the home screen, asked for by a phone that is in, comes hidden under
+//!   `HMAC(hash, "home" + nonce)`, with a nonce of its own.
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::io;
@@ -52,6 +55,15 @@ pub fn same(a: &Bytes32, b: &Bytes32) -> bool {
 pub fn xor(mut a: Bytes32, b: Bytes32) -> Bytes32 {
     a.iter_mut().zip(b).for_each(|(a, b)| *a ^= b);
     a
+}
+
+/// `code`, for the phone whose secret has the hash `key` and nobody else, in hexadecimal.
+pub fn hide(code: &str, key: &Bytes32, nonce: &Bytes32) -> String {
+    let mask = sign(key, "home", nonce);
+    let hidden: Vec<_> = code.bytes().zip(mask).map(|(a, b)| a ^ b).collect();
+    // A longer code would lose its end; never the case of `random_code`.
+    debug_assert_eq!(hidden.len(), code.len());
+    hex(&hidden)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
