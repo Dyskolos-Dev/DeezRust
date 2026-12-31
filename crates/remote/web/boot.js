@@ -3,6 +3,10 @@
 if (navigator.standalone) {
   const { classList } = document.documentElement;
   classList.add('whole');
+  // The keyboard pushes the page up, and may leave it there.
+  addEventListener('focusout', () => setTimeout(() => {
+    if (document.activeElement?.tagName !== 'INPUT') scrollTo(0, 0);
+  }, 50));
   // If it did not, what is at the bottom must not stay out of sight.
   setTimeout(() => {
     const typing = document.activeElement?.tagName === 'INPUT';
