@@ -3,14 +3,16 @@
 //! again. The dialog is [`crate::ui::pairing`], the settings `pages/settings/phone.rs`.
 //!
 //! The URL of an invitation lets a phone in: it is shown, never logged.
+pub mod party;
+
 use super::*;
 use crate::backend::{is_episode, Fut};
 use crate::pages::settings::SettingsMsg;
 use dz_core::settings::Remote as RemoteSettings;
 use dz_core::{Episode, Item};
 use dz_remote::{
-    Address, Answer, Command, Config, Device, Pairing, Place, Query, Repeat, Request, Server,
-    Source, StartError, State,
+    Added, Address, Answer, Command, Config, Device, GuestRequest, Pairing, Place, Query, Repeat,
+    Request, Server, Source, StartError, State,
 };
 use iced::futures::future::BoxFuture;
 use iced::futures::stream;
@@ -45,6 +47,12 @@ pub trait Link: Send {
     fn devices(&self) -> Vec<Device>;
     fn remove(&self, id: &str);
     fn set_language(&self, language: dz_remote::Language);
+    /// False when it cannot be started.
+    fn start_party(&self) -> bool;
+    fn end_party(&self);
+    /// Where the QR code of the guests leads; None without a party.
+    fn party_url(&self, address: &Address) -> Option<String>;
+    fn send_away(&self, guest: &str);
 }
 
 impl Link for Server {
@@ -68,6 +76,18 @@ impl Link for Server {
     }
     fn set_language(&self, language: dz_remote::Language) {
         Server::set_language(self, language);
+    }
+    fn start_party(&self) -> bool {
+        Server::start_party(self)
+    }
+    fn end_party(&self) {
+        Server::end_party(self);
+    }
+    fn party_url(&self, address: &Address) -> Option<String> {
+        Server::party_url(self, address)
+    }
+    fn send_away(&self, guest: &str) {
+        Server::send_away(self, guest);
     }
 }
 
@@ -113,6 +133,33 @@ impl<T> std::fmt::Debug for Slot<T> {
 type Reply = Slot<oneshot::Sender<Answer>>;
 /// Tells a phone whether its order was done.
 type Done = oneshot::Sender<bool>;
+/// The tracks a guest found; None when it failed.
+type GuestReply = Slot<oneshot::Sender<Option<Vec<Track>>>>;
+
+/// Something that goes by the queue.
+enum Order {
+    Phone(Command, Option<Done>),
+    /// Never a search.
+    Guest(GuestRequest),
+    /// This guest was sent away: their tracks go.
+    Clear(String),
+}
+
+/// Who waits for an answer, and what it is.
+enum Answered {
+    Done(Done, bool),
+    Added(oneshot::Sender<Added>, Added),
+}
+
+impl Answered {
+    fn send(self) {
+        // They may have left.
+        match self {
+            Answered::Done(reply, done) => drop(reply.send(done)),
+            Answered::Added(reply, added) => drop(reply.send(added)),
+        }
+    }
+}
 
 /// The orders of the phones that go by the queue. The player changes it a moment after it is
 /// asked to, and only then tells how it is: an order that comes in between would be checked
@@ -121,10 +168,10 @@ type Done = oneshot::Sender<bool>;
 struct Orders {
     /// How many times the player was asked to change the queue, and has not told it since.
     asked: usize,
-    waiting: VecDeque<(Command, Option<Done>)>,
+    waiting: VecDeque<Order>,
     /// To answer once the queue is told, then once it is published.
-    done: Vec<(Done, bool)>,
-    ready: Vec<(Done, bool)>,
+    done: Vec<Answered>,
+    ready: Vec<Answered>,
     /// Counts the times it settled.
     turn: u64,
 }
@@ -134,6 +181,14 @@ impl Orders {
         self.asked = 0;
         self.turn += 1;
         self.ready.append(&mut self.done);
+    }
+
+    fn give_up_if_waiting(&self) -> Task<Message> {
+        if self.waiting.is_empty() {
+            Task::none()
+        } else {
+            self.give_up_later()
+        }
     }
 
     fn give_up_later(&self) -> Task<Message> {
@@ -149,10 +204,10 @@ impl Orders {
             return Task::none();
         };
         if self.asked == 0 {
-            self.ready.push((reply, done));
+            self.ready.push(Answered::Done(reply, done));
             return Task::none();
         }
-        self.done.push((reply, done));
+        self.done.push(Answered::Done(reply, done));
         self.give_up_later()
     }
 }
@@ -212,6 +267,18 @@ pub enum RemoteMsg {
     AddAll(Option<Slot<Done>>, bool, BackendResult<Vec<Track>>),
     /// The player did not tell the queue since this turn.
     GiveUp(u64),
+
+    // The party.
+    /// Opens the dialog on this, or shows it there.
+    Show(party::View),
+    StartParty,
+    /// Asks whether to end the party, or not any more.
+    AskEnd(bool),
+    EndParty,
+    /// Sends a guest away, for the whole party.
+    SendAway(String),
+    /// What a guest of the party of this number searched for.
+    GuestFound(u64, GuestReply, Box<BackendResult<SearchResults>>),
 }
 
 /// Why no phone can connect.
@@ -366,6 +433,7 @@ pub struct Remote {
     /// after must not undo it.
     shuffle: Option<bool>,
     orders: Orders,
+    pub hosting: party::Hosting,
 }
 
 impl Remote {
@@ -385,6 +453,7 @@ impl Remote {
             queue: None,
             shuffle: None,
             orders: Orders::default(),
+            hosting: party::Hosting::default(),
         }
     }
 
@@ -403,6 +472,7 @@ impl Remote {
         self.invite = None;
         self.published = None;
         self.orders.waiting.clear();
+        self.hosting = party::Hosting::default();
         self.status = Status::Off;
     }
 
@@ -418,6 +488,7 @@ impl Remote {
 
     /// The player is asked for `command`, by a phone or here.
     pub fn player_asked(&mut self, command: &PlayerCommand, playback: &Playback) {
+        self.hosting.player_asked(command, playback);
         let total = playback.queue.len();
         let changes = match command {
             PlayerCommand::Enqueue(tracks) | PlayerCommand::PlayNext(tracks) => !tracks.is_empty(),
@@ -439,6 +510,11 @@ impl Remote {
     pub fn signed_out(&mut self) {
         self.given = Given::default();
         self.orders.waiting.clear();
+        // The guests add to what this account plays.
+        self.hosting = party::Hosting::default();
+        if let Some(link) = &self.link {
+            link.end_party();
+        }
     }
 
     /// The port typed in the settings, when it is one.
@@ -572,12 +648,14 @@ fn same(a: &State, b: &State) -> bool {
         accent,
         signed_in,
         online,
+        asked,
     } = a;
     Arc::ptr_eq(queue, &b.queue)
         && (position_ms, duration_ms, volume) == (&b.position_ms, &b.duration_ms, &b.volume)
         && (favourite, playing, muted) == (&b.favourite, &b.playing, &b.muted)
         && (shuffle, repeat, index) == (&b.shuffle, &b.repeat, &b.index)
         && (signed_in, online, accent) == (&b.signed_in, &b.online, &b.accent)
+        && *asked == b.asked
         && *track == b.track
 }
 
@@ -700,7 +778,29 @@ impl App {
     pub(super) fn on_remote(&mut self, msg: RemoteMsg) -> Task<Message> {
         match msg {
             RemoteMsg::Open => {
-                self.dialog = Some(Dialog::Phone);
+                // During a party, the code on this screen is the one of the guests.
+                let party = self.remote.hosting.party.is_some();
+                self.show_party(if party {
+                    party::View::Party
+                } else {
+                    party::View::Pair
+                })
+            }
+            RemoteMsg::Show(view) => self.show_party(view),
+            RemoteMsg::StartParty => self.start_party(),
+            RemoteMsg::AskEnd(ending) => {
+                self.remote.hosting.ending = ending;
+                Task::none()
+            }
+            RemoteMsg::EndParty => self.end_party(),
+            RemoteMsg::SendAway(guest) => {
+                if let Some(link) = &self.remote.link {
+                    link.send_away(&guest);
+                }
+                Task::none()
+            }
+            RemoteMsg::GuestFound(party, reply, found) => {
+                self.guest_found(party, &reply, *found);
                 Task::none()
             }
             RemoteMsg::Settings => {
@@ -746,13 +846,18 @@ impl App {
                 _ => Task::none(),
             },
             RemoteMsg::Tick(now) => {
+                self.remote.tick_poster(now);
                 if self.remote.tick(now) && matches!(self.dialog, Some(Dialog::Phone)) {
                     self.dialog = None;
                 }
                 Task::none()
             }
             RemoteMsg::PickAddress(address) => {
-                self.remote.invite_at(Some(address), true, Instant::now());
+                if self.remote.hosting.view == party::View::Pair {
+                    self.remote.invite_at(Some(address), true, Instant::now());
+                } else {
+                    self.remote.pick_party_address(address);
+                }
                 Task::none()
             }
             RemoteMsg::Remove(id) => {
@@ -839,6 +944,8 @@ impl App {
                 self.add(reply.and_then(|r| r.take()), next, tracks)
             }
             RemoteMsg::GiveUp(turn) if turn == self.remote.orders.turn => {
+                let given_up = self.remote.hosting.give_up();
+                self.remote.orders.done.extend(given_up);
                 self.remote.orders.settled();
                 self.run_waiting()
             }
@@ -847,9 +954,11 @@ impl App {
     }
 
     /// After every message: tells the phones what changed, and has an invitation out exactly
-    /// while its dialog is shown, whatever closed it.
+    /// while its code is shown, whatever closed it.
     pub(super) fn sync_remote(&mut self) {
-        let shown = matches!(self.dialog, Some(Dialog::Phone));
+        let dialog = matches!(self.dialog, Some(Dialog::Phone));
+        let shown = dialog && self.remote.hosting.view == party::View::Pair;
+        self.remote.sync_poster(dialog && !shown);
         let Some(link) = &self.remote.link else {
             return;
         };
@@ -859,6 +968,10 @@ impl App {
         if shown && self.remote.invite.is_none() {
             self.remote.invite_at(None, false, Instant::now());
         }
+        // A track of a guest is on its way: it is shown where it goes, not everywhere it was.
+        if self.remote.hosting.busy() {
+            return;
+        }
         let state = self.remote_state();
         let remote = &mut self.remote;
         if !remote.published.as_ref().is_some_and(|p| same(p, &state)) {
@@ -867,14 +980,12 @@ impl App {
                 remote.published = Some(state);
             }
         }
-        for (reply, done) in remote.orders.ready.drain(..) {
-            // The phone may have left.
-            let _ = reply.send(done);
-        }
+        remote.orders.ready.drain(..).for_each(Answered::send);
     }
 
     /// What the phones show.
     fn remote_state(&mut self) -> State {
+        let asked = self.remote.hosting.asked();
         let playback = &self.playback;
         let queue = self
             .remote
@@ -909,6 +1020,7 @@ impl App {
             accent: theme::to_hex(accent),
             signed_in: matches!(self.session, Session::LoggedIn(_)),
             online: self.online,
+            asked,
         }
     }
 
@@ -926,6 +1038,8 @@ impl App {
                 self.remote.on_devices(devices);
                 Task::none()
             }
+            Request::Party(party) => self.on_party(party),
+            Request::Guest(request) => self.on_guest(request),
             Request::Command(command) if matches!(self.session, Session::LoggedIn(_)) => {
                 self.on_order(command, None)
             }
@@ -948,7 +1062,7 @@ impl App {
     fn on_order(&mut self, command: Command, reply: Option<Done>) -> Task<Message> {
         let orders = &mut self.remote.orders;
         if by_queue(&command) && (orders.asked > 0 || !orders.waiting.is_empty()) {
-            orders.waiting.push_back((command, reply));
+            orders.waiting.push_back(Order::Phone(command, reply));
             return orders.give_up_later();
         }
         self.carry_out(command, reply)
@@ -965,10 +1079,19 @@ impl App {
 
     /// The player told its queue: what waited for it goes on.
     pub(super) fn queue_told(&mut self) -> Task<Message> {
-        let orders = &mut self.remote.orders;
+        let Remote {
+            hosting, orders, ..
+        } = &mut self.remote;
+        if !hosting.queue_told(&self.playback, orders.asked <= 1) {
+            return Task::none();
+        }
         orders.asked = orders.asked.saturating_sub(1);
         if orders.asked == 0 {
             orders.settled();
+        } else if hosting.upset() {
+            // The guests' tracks do not wait for ever for an answer that got lost.
+            let give_up = orders.give_up_later();
+            return Task::batch([give_up, self.run_waiting()]);
         }
         self.run_waiting()
     }
@@ -976,10 +1099,17 @@ impl App {
     fn run_waiting(&mut self) -> Task<Message> {
         let mut tasks = Vec::new();
         while self.remote.orders.asked == 0 {
-            let Some((command, reply)) = self.remote.orders.waiting.pop_front() else {
-                break;
+            if let Some(task) = self.settle_guests() {
+                tasks.push(task);
+                continue;
+            }
+            let task = match self.remote.orders.waiting.pop_front() {
+                Some(Order::Phone(command, reply)) => self.carry_out(command, reply),
+                Some(Order::Guest(request)) => self.serve_guest(request),
+                Some(Order::Clear(guest)) => self.clear_guest(guest),
+                None => break,
             };
-            tasks.push(self.carry_out(command, reply));
+            tasks.push(task);
         }
         Task::batch(tasks)
     }

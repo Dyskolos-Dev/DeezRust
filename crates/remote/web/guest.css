@@ -1,0 +1,89 @@
+/* The page of the guests, over app.css. */
+#party { position: absolute; inset: 0; overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding: calc(var(--top) + 8px) 0 calc(var(--bottom) + 104px); }
+#party::-webkit-scrollbar { display: none; }
+#party .glow { position: absolute; left: 0; right: 0; top: 0; height: 460px; pointer-events: none; }
+#party .glow .backdrop { position: absolute; inset: 0; background: none; }
+#party .glow::after { content: ''; position: absolute; inset: 0; background: linear-gradient(to bottom, rgb(11 10 15 / .12), var(--bg)); }
+#party > :not(.glow) { position: relative; }
+#party .chip { padding: 0; }
+#party .chip .inside { background: rgb(255 255 255 / .14); color: #fff; }
+
+.now-card { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 14px calc(var(--side) + var(--right)) 0 calc(var(--side) + var(--left)); }
+.now-card .cover .art { width: min(228px, 56vw, 32vh); height: min(228px, 56vw, 32vh); border-radius: 14px; box-shadow: 0 20px 54px rgb(0 0 0 / .5); }
+.now-card .beat { display: flex; inset: auto 10px 10px auto; width: 34px; height: 34px; border-radius: 50%; background: rgb(0 0 0 / .6); }
+.now-card .beat i { height: 14px; }
+.is-playing .now-card .beat i { animation: beat .9s ease-in-out infinite alternate; }
+.now-card .about { width: 100%; max-width: 420px; }
+.now-card .signed { min-height: 24px; margin-top: 16px; display: flex; justify-content: center; }
+.now-card h1 { margin-top: 4px; font-size: 25px; line-height: 1.2; font-weight: 900; letter-spacing: -.03em; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.now-card p { margin-top: 3px; font-size: 16px; color: rgb(255 255 255 / .74); }
+.now-card .progress { margin-top: 14px; }
+.now-card .rail { height: 5px; border-radius: 5px; overflow: hidden; background: rgb(255 255 255 / .2); }
+.now-card .fill { height: 100%; background: #fff; opacity: .92; transform: translateX(-100%); }
+.now-card .times { margin-top: 7px; }
+#party .notice { padding: 9vh 34px 10px; }
+
+.section-head .count { font-size: 13.5px; font-weight: 600; color: var(--muted); }
+.mine .row .main { padding-right: 10px; }
+.mine .row .icon-button { background: rgb(255 255 255 / .07); width: 40px; height: 40px; margin-right: 14px; color: var(--muted); }
+.mine .row .icon-button:disabled { opacity: .35; }
+
+#party .row > .main:last-child { padding-right: var(--side); }
+.call { position: fixed !important; z-index: 3; left: 0; right: 0; bottom: 0; padding: 34px calc(var(--side) + var(--right)) calc(var(--bottom) + 16px) calc(var(--side) + var(--left)); display: flex; justify-content: center; pointer-events: none; background: linear-gradient(to top, var(--bg) 45%, rgb(11 10 15 / 0)); }
+.call .pill { pointer-events: auto; width: 100%; max-width: 420px; min-height: 54px; font-size: 16.5px; box-shadow: 0 10px 30px rgb(0 0 0 / .45); }
+.call .pill .icon { width: 21px; height: 21px; stroke-width: 2.5; }
+
+#search { position: absolute; inset: 0; z-index: 5; background: var(--bg); display: flex; flex-direction: column; }
+.search-bar { display: flex; align-items: center; gap: 2px; padding-top: calc(var(--top) + 8px); padding-bottom: 10px; flex: none; }
+.search-bar .icon-button { margin-left: -12px; }
+.search-bar .field { flex: 1; min-width: 0; margin: 0; }
+.search-bar .field .icon-button { margin: 0; }
+.search-scroll { flex: 1; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; padding-bottom: calc(var(--bottom) + 80px); }
+.add { flex: none; margin-right: 14px; min-width: 84px; height: 36px; padding: 0 14px; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--accent); color: var(--on-accent); font-size: 14px; font-weight: 700; white-space: nowrap; transition: transform .25s var(--ease), background .25s, color .25s; position: relative; }
+/* As large under the finger as the others. */
+.add::before { content: ''; position: absolute; inset: -6px; }
+.add:active { transform: scale(.94); }
+.add .icon { width: 16px; height: 16px; stroke-width: 3; }
+.add:disabled { background: rgb(255 255 255 / .09); color: var(--muted); }
+.add[data-is=added] { color: var(--accent-text); }
+.add .spinner { width: 14px; height: 14px; border-width: 2px; }
+#search .row .main, #party .rows .main { cursor: default; }
+#search .row:has(.main:active)::before, #party .row:has(.main:active)::before { opacity: 0; }
+
+#toasts { bottom: calc(var(--bottom) + 88px); }
+.searching #toasts { bottom: calc(var(--bottom) + 24px); }
+.toast { max-width: calc(100vw - 24px); height: auto; min-height: 44px; padding-block: 8px; text-align: left; }
+body:not(.offline) #banner { top: calc(var(--top) + 8px) !important; bottom: auto !important; }
+.lost #party, .lost #search { pointer-events: none; }
+.lost .call .pill, .lost .add { opacity: .45; }
+
+#gate form p { margin: -4px 0 4px; }
+#gate form .pill { margin-top: 4px; }
+
+/* Lying down: what plays on the left, the lists on the right */
+@media (orientation: landscape) and (max-height: 540px) {
+  #party { padding: 0; overflow: hidden; display: grid; grid-template-columns: minmax(0, 46fr) minmax(0, 54fr); }
+  #party .glow { height: 100%; }
+  #party > .stage-side { overflow: hidden auto; scrollbar-width: none; padding: calc(var(--top) + 4px) 0 84px; --right: 0px; }
+  #party > .lists { overflow: hidden auto; scrollbar-width: none; padding: var(--top) 0 24px; --left: 0px; }
+  .now-card { flex-direction: row; text-align: left; gap: 16px; padding-top: 6px; }
+  .now-card .cover .art { width: min(124px, 34vh); height: min(124px, 34vh); }
+  .now-card .about { min-width: 0; flex: 1; }
+  .now-card .signed { justify-content: flex-start; margin: 0; }
+  .now-card h1 { font-size: 20px; } .now-card p { font-size: 14.5px; }
+  .now-card .progress { margin-top: 8px; }
+  .lists .section-head { margin-top: 8px; }
+  #party .notice { padding: 8px 24px; } #party .notice .notice-icon { display: none; }
+  .call { right: 54%; padding-right: var(--side); padding-bottom: calc(var(--bottom) + 12px); }
+  .call .pill { min-height: 48px; }
+  #gate .middle { padding: 8px 0; } #gate .foot { padding-bottom: 8px; }
+  #search .notice { padding-top: 12px; }
+}
+@media (min-width: 700px) and (min-height: 541px) {
+  #party > .lists, #party > .stage-side, .search-bar, .search-scroll > .results { width: 100%; max-width: 720px; margin-inline: auto; }
+  #toasts { bottom: calc(var(--bottom) + 96px); }
+}
+@media (max-width: 350px) {
+  .add { min-width: 74px; padding: 0 11px; margin-right: 10px; font-size: 13px; }
+  .now-card h1 { font-size: 22px; }
+}

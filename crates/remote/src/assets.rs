@@ -26,16 +26,25 @@ const JS: &str = "text/javascript; charset=utf-8";
 const FONT: &str = "font/woff2";
 const TEXT: &str = "text/plain; charset=utf-8";
 
+/// The page of the guests of a party: not the one of the remote, which it knows nothing of.
+pub const PARTY: &str = "/soiree";
+
 const ASSETS: &[Asset] = &[
     asset!("/", "index.html", "text/html; charset=utf-8"),
+    asset!("/soiree", "guest.html", "text/html; charset=utf-8"),
     asset!("/app.css", "app.css", "text/css; charset=utf-8"),
     asset!("/app.js", "app.js", JS),
     asset!("/backdrop.js", "backdrop.js", JS),
     asset!("/boot.js", "boot.js", JS),
     asset!("/browse.js", "browse.js", JS),
+    asset!("/colours.js", "colours.js", JS),
     asset!("/crypto.js", "crypto.js", JS),
     asset!("/dom.js", "dom.js", JS),
+    asset!("/guest.css", "guest.css", "text/css; charset=utf-8"),
+    asset!("/guest.js", "guest.js", JS),
+    asset!("/guest-link.js", "guest-link.js", JS),
     asset!("/link.js", "link.js", JS),
+    asset!("/party.js", "party.js", JS),
     asset!("/player.js", "player.js", JS),
     asset!("/reorder.js", "reorder.js", JS),
     asset!("/state.js", "state.js", JS),
@@ -80,9 +89,9 @@ pub fn find(path: &str) -> Option<&'static Asset> {
 }
 
 impl Asset {
-    /// The page is written in the language of the app, and knows its own version.
+    /// The pages are written in the language of the app, and know their own version.
     pub fn content(&self, language: Language) -> Bytes {
-        if self.path != "/" {
+        if !["/", PARTY].contains(&self.path) {
             return Bytes::from_static(self.content);
         }
         String::from_utf8_lossy(self.content)

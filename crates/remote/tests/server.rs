@@ -1,7 +1,8 @@
 //! The server as a phone meets it: over the network, with a real connection.
 use dz_core::{AlbumRef, ArtistRef, Track};
 use dz_remote::{
-    Address, Answer, Command, Config, Language, Query, Request, Server, StartError, State,
+    Added, Address, Answer, Command, Config, GuestRequest, Language, Query, Refused, Request,
+    Server, StartError, State,
 };
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, KeyInit, Mac};
@@ -229,7 +230,7 @@ async fn next_request(requests: &mut Requests) -> Request {
             .expect("no request")
             .unwrap()
         {
-            Request::Devices(_) => {}
+            Request::Devices(_) | Request::Party(_) => {}
             request => return request,
         }
     }
@@ -930,4 +931,474 @@ async fn dropping_the_server_frees_its_port_at_once() {
     let (_server, _requests) = start_at(dir.path(), port).await.unwrap();
     let mut phone = Phone::come_back(port, &paired).await;
     phone.hear_a("welcome").await;
+}
+
+// ---- the party ----
+
+/// The code of the party.
+fn party_code(server: &Server) -> String {
+    let here = Address {
+        ip: Ipv4Addr::LOCALHOST.into(),
+        interface: "lo".into(),
+    };
+    let url = server.party_url(&here).unwrap();
+    let (address, code) = url.split_once("/soiree#").unwrap();
+    assert!(address.starts_with("http://127.0.0.1:"));
+    code.to_owned()
+}
+
+/// A port to connect to, whatever the invitations.
+fn port_of(server: &Server) -> u16 {
+    let port = invite(server).1;
+    server.cancel_invitation();
+    port
+}
+
+#[derive(Clone)]
+struct GuestKey {
+    guest: String,
+    secret: Vec<u8>,
+}
+
+fn guest_proof(code: &str, nonce: &[u8]) -> String {
+    hex(&sign(code.as_bytes(), "party", nonce))
+}
+
+impl Phone {
+    async fn join(port: u16, code: &str, name: &str) -> (Self, GuestKey) {
+        let mut phone = Self::connect(port).await;
+        let proof = guest_proof(code, &phone.nonce);
+        phone
+            .say(json!({"t": "guest", "proof": proof, "name": name}))
+            .await;
+        let joined = phone.hear().await.unwrap();
+        assert_eq!(joined["t"], "joined", "{joined}");
+        let hidden = unhex(joined["secret"].as_str().unwrap());
+        let mask = sign(code.as_bytes(), "party secret", &phone.nonce);
+        let key = GuestKey {
+            guest: joined["guest"].as_str().unwrap().into(),
+            secret: xor(&hidden, &mask),
+        };
+        (phone, key)
+    }
+
+    fn guest_back_message(&self, key: &GuestKey) -> Value {
+        let hash = Sha256::digest(&key.secret);
+        let proof = xor(&key.secret, &sign(&hash, "party hello", &self.nonce));
+        json!({"t": "guestBack", "guest": key.guest, "proof": hex(&proof)})
+    }
+
+    async fn guest_back(port: u16, key: &GuestKey) -> Self {
+        let mut phone = Self::connect(port).await;
+        phone.say(phone.guest_back_message(key)).await;
+        phone
+    }
+
+    /// What a new connection that says this first gets.
+    async fn first_words(port: u16, message: impl FnOnce(&Phone) -> Value) -> Value {
+        let mut phone = Self::connect(port).await;
+        phone.say(message(&phone)).await;
+        phone.hear().await.unwrap()
+    }
+}
+
+async fn guest_request(requests: &mut Requests) -> GuestRequest {
+    match next_request(requests).await {
+        Request::Guest(request) => request,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn guests_search_add_and_take_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut requests) = start(dir.path()).await;
+    let port = port_of(&server);
+    server.publish(playing());
+    assert!(server.start_party() && server.start_party());
+    let code = party_code(&server);
+    let (mut lea, _) = Phone::join(port, &code, " Léa ").await;
+    let (_tom, _) = Phone::join(port, &code, "Tom").await;
+    let state = lea.hear_a("state").await;
+    assert_eq!(state["name"], "Léa");
+
+    lea.say(json!({"t": "search", "id": 1, "text": " daft "}))
+        .await;
+    let GuestRequest::Search { text, reply } = guest_request(&mut requests).await else {
+        panic!("not a search");
+    };
+    assert_eq!(text, "daft");
+    reply.send(Some(playing().queue.to_vec())).unwrap();
+    let found = lea.hear_a("answer").await;
+    assert_eq!(found["tracks"][0]["title"], "Track 1");
+
+    for (id, answer, said) in [
+        (2, Added::Yes, "yes"),
+        (3, Added::Refused(Refused::Waiting), "waiting"),
+        (4, Added::Refused(Refused::Full), "full"),
+    ] {
+        lea.say(json!({"t": "add", "id": id, "track": "2"})).await;
+        let GuestRequest::Add {
+            guest,
+            track,
+            reply,
+        } = guest_request(&mut requests).await
+        else {
+            panic!("not a track");
+        };
+        assert_eq!(track, 2);
+        let guests = server.party().unwrap().guests;
+        assert_eq!(guests.iter().find(|g| g.id == guest).unwrap().name, "Léa");
+        // What it changed is told first.
+        server.publish(State {
+            position_ms: 10_000 * u64::from(id == 2),
+            asked: Arc::new(vec![(1, guest)]),
+            ..playing()
+        });
+        reply.send(answer).unwrap();
+        if id == 2 {
+            let state = lea.hear_a("state").await;
+            assert_eq!(state["mine"][0]["track"]["id"], "2");
+            assert_eq!(state["mine"][0]["by"], json!({"name": "Léa", "me": true}));
+        }
+        let answer = lea.hear_a("answer").await;
+        assert_eq!(answer, json!({"t": "answer", "id": id, "added": said}));
+    }
+
+    lea.say(json!({"t": "takeBack", "id": 5, "track": "2"}))
+        .await;
+    let GuestRequest::TakeBack { track, reply, .. } = guest_request(&mut requests).await else {
+        panic!("not taken back");
+    };
+    assert_eq!(track, 2);
+    reply.send(true).unwrap();
+    assert_eq!(lea.hear_a("answer").await["done"], true);
+}
+
+/// Every message that the page of the remote sends, and some that do not exist.
+#[tokio::test]
+async fn a_guest_is_refused_everything_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut requests) = start(dir.path()).await;
+    let port = port_of(&server);
+    server.publish(playing());
+    server.start_party();
+    let (mut guest, key) = Phone::join(port, &party_code(&server), "Léa").await;
+    guest.hear_a("state").await;
+    let entry = json!({"index": 1, "track": "2"});
+    let source = json!({"kind": "favourites"});
+    let owners = [
+        json!({"t": "home"}),
+        json!({"t": "move"}),
+        json!({"t": "forget"}),
+        json!({"t": "join", "id": "1", "yes": true}),
+        json!({"t": "party", "id": 1, "on": false}),
+        json!({"t": "party", "id": 1, "on": true}),
+        json!({"t": "partyCode"}),
+        json!({"t": "sendAway", "id": 1, "guest": key.guest}),
+        json!({"t": "play"}),
+        json!({"t": "pause"}),
+        json!({"t": "toggle"}),
+        json!({"t": "next"}),
+        json!({"t": "previous"}),
+        json!({"t": "seek", "ms": 1000}),
+        json!({"t": "volume", "value": 0.5}),
+        json!({"t": "muted", "on": true}),
+        json!({"t": "shuffle", "on": true}),
+        json!({"t": "repeat", "mode": "all"}),
+        json!({"t": "favourite", "track": "1", "on": true}),
+        json!({"t": "jump", "index": 1, "track": "2"}),
+        json!({"t": "remove", "index": 1, "track": "2"}),
+        json!({"t": "remove", "id": 1, "index": 1, "track": "2"}),
+        json!({"t": "place", "id": 1, "index": 1, "track": "2", "to": "next"}),
+        json!({"t": "place", "id": 1, "index": 1, "track": "2", "to": {"after": entry}}),
+        json!({"t": "clear", "id": 1, "playing": entry, "total": 3}),
+        json!({"t": "addAll", "id": 1, "source": source, "next": true}),
+        json!({"t": "start", "source": source}),
+        json!({"t": "start", "source": {"kind": "track", "id": "1"}}),
+        json!({"t": "startAt", "source": source, "track": "1"}),
+        json!({"t": "playNext", "track": "1"}),
+        json!({"t": "enqueue", "track": "1"}),
+        json!({"t": "library", "id": 1}),
+        json!({"t": "tracks", "id": 1, "source": source}),
+    ];
+    let others = [
+        json!({"t": "guest", "proof": "", "name": ""}),
+        json!({"t": "hello", "device": "", "proof": ""}),
+        json!({"t": "ask", "key": hex(&[9; 32])}),
+        json!({"t": "whatever"}),
+        json!({"t": "search", "id": 1, "text": ""}),
+        json!({"t": "search", "id": 1, "text": "a".repeat(300)}),
+        json!({"t": "search", "id": 1, "text": "a", "source": source}),
+        json!({"t": "add", "id": 1, "track": "2", "guest": "someone"}),
+        json!({"t": "add", "id": 1, "track": "../2"}),
+        json!({"t": "ping", "more": 1}),
+        json!(["play"]),
+        json!("ping"),
+    ];
+    for message in owners.into_iter().chain(others) {
+        guest.say(message.clone()).await;
+        let answer = guest.hear().await.expect("closed");
+        assert_eq!(answer, json!({"t": "denied"}), "{message}");
+    }
+    // Nothing of it reached the app, which has the next good one first.
+    guest
+        .say(json!({"t": "search", "id": 7, "text": "a"}))
+        .await;
+    assert!(matches!(
+        next_request(&mut requests).await,
+        Request::Guest(GuestRequest::Search { .. })
+    ));
+    assert!(server.party().is_some());
+    assert!(server.devices().is_empty());
+}
+
+#[tokio::test]
+async fn ending_the_party_cuts_the_guests_off_for_good() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut requests) = start(dir.path()).await;
+    let (pairing, port) = invite(&server);
+    let (mut owner, _) = Phone::pair(port, &pairing).await;
+    server.publish(playing());
+    server.start_party();
+    let code = party_code(&server);
+    let (mut lea, lea_key) = Phone::join(port, &code, "Léa").await;
+    let (mut tom, tom_key) = Phone::join(port, &code, "Tom").await;
+    // A reload, or a locked screen.
+    drop(tom);
+    tom = Phone::guest_back(port, &tom_key).await;
+    assert_eq!(tom.hear_a("state").await["name"], "Tom");
+    // One waits for an answer.
+    lea.say(json!({"t": "add", "id": 1, "track": "2"})).await;
+    let GuestRequest::Add { reply, .. } = guest_request(&mut requests).await else {
+        panic!("not a track");
+    };
+
+    server.end_party();
+    assert!(server.party().is_none());
+    for guest in [&mut lea, &mut tom] {
+        guest.hear_a("over").await;
+        guest.say(json!({"t": "add", "id": 2, "track": "2"})).await;
+        assert_eq!(guest.hear().await, None);
+    }
+    let _ = reply.send(Added::Yes);
+    let over = json!({"t": "refused", "why": "over"});
+    let try_all = async || {
+        for key in [&lea_key, &tom_key] {
+            let back = Phone::first_words(port, |phone| phone.guest_back_message(key)).await;
+            assert_eq!(back, over);
+        }
+        let new = |phone: &Phone| json!({"t": "guest", "proof": guest_proof(&code, &phone.nonce), "name": ""});
+        assert_eq!(Phone::first_words(port, new).await, over);
+    };
+    try_all().await;
+    // The next party is another one.
+    server.start_party();
+    assert_ne!(party_code(&server), code);
+    try_all().await;
+    // The owner's phone was there all along; and the guests were never written anywhere.
+    owner.say(json!({"t": "ping"})).await;
+    owner.hear_a("pong").await;
+    let kept = std::fs::read_to_string(dir.path().join("phones.json")).unwrap();
+    for secret in [&lea_key.guest, "Léa", &code] {
+        assert!(!kept.contains(secret), "{kept}");
+    }
+    while let Ok(request) = requests.try_recv() {
+        assert!(!matches!(request, Request::Guest(_)), "{request:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_guest_does_not_become_an_owner_nor_the_other_way_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (pairing, port) = invite(&server);
+    let (_owner, paired) = Phone::pair(port, &pairing).await;
+    server.start_party();
+    let code = party_code(&server);
+    let (_lea, key) = Phone::join(port, &code, "Léa").await;
+    let (pairing, _) = invite(&server);
+    let refused = |why: &str| json!({"t": "refused", "why": why});
+    let sent = |key: &[u8], purpose: &str, phone: &Phone| hex(&sign(key, purpose, &phone.nonce));
+
+    // The code of the party, to pair.
+    let first = Phone::first_words(port, |phone| phone.pair_message(&code)).await;
+    assert_eq!(first, refused("code"));
+    let first = Phone::first_words(
+        port,
+        |phone| json!({"t": "pair", "proof": sent(code.as_bytes(), "party", phone), "before": null}),
+    );
+    assert_eq!(first.await, refused("code"));
+    // What a guest holds, to come back as a phone, even under the name of one.
+    for device in [&key.guest, &paired.device] {
+        let guest = Paired {
+            device: device.clone(),
+            secret: key.secret.clone(),
+        };
+        let first = Phone::first_words(port, |phone| phone.hello_message(&guest)).await;
+        assert_eq!(first, refused("device"));
+    }
+    // A pairing merges what the phone was before: a guest was nothing.
+    let guest = Paired {
+        device: key.guest.clone(),
+        secret: key.secret.clone(),
+    };
+    let (_phone, new) = Phone::pair_again(port, &pairing, Some(&guest)).await;
+    assert_ne!(new.device, key.guest);
+    assert_eq!(server.devices().len(), 2);
+
+    // And the code of a pairing is not one of a party, nor is it used up by who tries.
+    let (pairing, _) = invite(&server);
+    let first = Phone::first_words(
+        port,
+        |phone| json!({"t": "guest", "proof": guest_proof(&pairing, &phone.nonce), "name": ""}),
+    );
+    assert_eq!(first.await, refused("over"));
+    Phone::pair(port, &pairing).await;
+    let first = Phone::first_words(port, |phone| {
+        phone.guest_back_message(&GuestKey {
+            guest: paired.device.clone(),
+            secret: paired.secret.clone(),
+        })
+    });
+    assert_eq!(first.await, refused("over"));
+}
+
+#[tokio::test]
+async fn an_owners_phone_runs_the_party() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut requests) = start(dir.path()).await;
+    let (pairing, port) = invite(&server);
+    let (mut owner, paired) = Phone::pair(port, &pairing).await;
+    // Without an account, there is nothing to add.
+    owner.say(json!({"t": "party", "id": 1, "on": true})).await;
+    assert_eq!(owner.hear_a("answer").await["done"], false);
+    server.publish(playing());
+    owner.hear_a("state").await;
+    owner.say(json!({"t": "partyCode"})).await;
+    assert_eq!(owner.hear_a("partyCode").await, json!({"t": "partyCode"}));
+
+    owner.say(json!({"t": "party", "id": 2, "on": true})).await;
+    let state = owner.hear_a("state").await;
+    assert_eq!(state["party"]["guests"], json!([]));
+    assert_eq!(owner.hear_a("answer").await["done"], true);
+    let code = party_code(&server);
+
+    // The QR code comes hidden, and it is the one that leads to the party.
+    owner.say(json!({"t": "partyCode"})).await;
+    let drawn = owner.hear_a("partyCode").await;
+    let nonce = unhex(drawn["nonce"].as_str().unwrap());
+    let hidden = unhex(drawn["modules"].as_str().unwrap());
+    let hash = Sha256::digest(&paired.secret);
+    let masks = (0..).flat_map(|n| sign(&hash, &format!("party code {n}"), &nonce));
+    let modules: Vec<u8> = hidden.iter().zip(masks).map(|(a, b)| a ^ b).collect();
+    let url = format!("http://127.0.0.1:{port}/soiree#{code}");
+    let expected = qrcode::QrCode::new(url).unwrap();
+    assert_eq!(drawn["size"], expected.width());
+    for (n, colour) in expected.to_colors().into_iter().enumerate() {
+        let dark = modules[n / 8] >> (7 - n % 8) & 1 == 1;
+        assert_eq!(dark, colour == qrcode::Color::Dark);
+    }
+
+    let (mut lea, key) = Phone::join(port, &code, "Léa").await;
+    let state = owner.hear_a("state").await;
+    let guest = json!({"id": key.guest, "name": "Léa", "here": true});
+    assert_eq!(state["party"]["guests"], json!([guest]));
+    server.publish(State {
+        asked: Arc::new(vec![(1, key.guest.clone())]),
+        ..playing()
+    });
+    let state = owner.hear_a("state").await;
+    assert_eq!(state["party"]["asked"], json!([[1, key.guest]]));
+
+    owner
+        .say(json!({"t": "sendAway", "id": 3, "guest": key.guest}))
+        .await;
+    assert_eq!(owner.hear_a("answer").await["done"], true);
+    lea.hear_a("sentAway").await;
+    assert_eq!(lea.hear().await, None);
+    let back = Phone::first_words(port, |phone| phone.guest_back_message(&key)).await;
+    assert_eq!(back, json!({"t": "refused", "why": "sentAway"}));
+    owner.say(json!({"t": "party", "id": 4, "on": false})).await;
+    assert_eq!(owner.hear_a("answer").await["done"], true);
+    assert!(server.party().is_none());
+
+    let mut told = Vec::new();
+    while let Ok(request) = requests.try_recv() {
+        if let Request::Party(party) = request {
+            told.push(party.map(|p| p.guests.len()));
+        }
+    }
+    assert_eq!(told, [Some(0), Some(1), Some(0), None]);
+    // Listening to all of it gives nothing to come in with.
+    let log = String::from_utf8_lossy(&log().0.lock().unwrap()).into_owned();
+    for secret in [code, hex(&key.secret), hex(&paired.secret)] {
+        assert!(!owner.heard.contains(&secret) && !lea.heard.contains(&secret));
+        assert!(!log.contains(&secret), "logged");
+    }
+}
+
+#[tokio::test]
+async fn a_guest_is_told_only_what_their_page_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let port = port_of(&server);
+    server.start_party();
+    let code = party_code(&server);
+    let (_tom, tom) = Phone::join(port, &code, "Tom").await;
+    server.publish(State {
+        favourite: true,
+        volume: 0.42,
+        asked: Arc::new(vec![(1, tom.guest.clone())]),
+        ..playing()
+    });
+    let (mut lea, _) = Phone::join(port, &code, "<b>Léa</b>").await;
+    let state = lea.hear_a("state").await;
+    let names =
+        |value: &Value| -> Vec<String> { value.as_object().unwrap().keys().cloned().collect() };
+    let expected = [
+        "accent", "by", "duration", "language", "limit", "mine", "more", "name", "next", "playing",
+        "position", "ready", "t", "track",
+    ];
+    assert_eq!(names(&state), expected);
+    let next = &state["next"][0];
+    assert_eq!(names(next), ["by", "place", "track"]);
+    assert_eq!(next["by"], json!({"name": "Tom", "me": false}));
+    let track = ["artists", "cover", "id", "secs", "title"];
+    assert_eq!(names(&next["track"]), track);
+    assert_eq!(state["mine"], json!([]));
+    for hidden in ["SECRET", "Bureau", &tom.guest, &code] {
+        assert!(!lea.heard.contains(hidden), "{hidden}");
+    }
+}
+
+#[tokio::test]
+async fn a_guest_who_asks_too_much_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut requests) = start(dir.path()).await;
+    let port = port_of(&server);
+    server.publish(playing());
+    server.start_party();
+    let (mut lea, _) = Phone::join(port, &party_code(&server), "Léa").await;
+    let answering = tokio::spawn(async move {
+        let mut searches = 0;
+        while let Some(request) = requests.recv().await {
+            if let Request::Guest(GuestRequest::Search { reply, .. }) = request {
+                searches += 1;
+                let _ = reply.send(None);
+            }
+        }
+        searches
+    });
+    let mut slow = 0;
+    for id in 0..40 {
+        lea.say(json!({"t": "search", "id": id, "text": "a"})).await;
+        let answer = lea.hear_a("answer").await;
+        assert_eq!(answer["id"], id);
+        slow += usize::from(answer["slow"] == true);
+    }
+    drop((lea, server));
+    let searches: usize = timeout(SOON, answering).await.unwrap().unwrap();
+    assert_eq!(searches + slow, 40);
+    assert!(slow > 0 && searches >= 8, "{searches} went through");
 }

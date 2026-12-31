@@ -1,5 +1,5 @@
 // The connection to DeezRust: pairing, coming back by itself, questions and orders.
-import { agree, digits, helloProof, hex, pairProof, uncover, uncoverHome, uncoverUnder, unhex, x25519 } from './crypto.js';
+import { agree, digits, helloProof, hex, pairProof, uncover, uncoverBytes, uncoverHome, uncoverUnder, unhex, x25519 } from './crypto.js';
 
 const KEPT = 'deezrust.remote';
 const CODE = /^[0-9a-hjkmnp-tv-z]{26}$/;
@@ -41,7 +41,7 @@ let retry = 0;
 let silence = 0;
 let questions = new Map();
 let lastQuestion = 0;
-let handler = { status() {}, state() {}, async quiet() { return false; }, leave() {}, settled() {}, join() {} };
+let handler = { status() {}, state() {}, async quiet() { return false; }, leave() {}, settled() {}, join() {}, partyCode() {} };
 /** The address of the computer, as long as it is the one this page came from: it goes without its name. */
 let address;
 let detour = false;
@@ -342,6 +342,9 @@ function receive(message) {
       break;
     case 'move':
       moving?.(uncoverHome(kept.secret, unhex(message.nonce), message.code));
+      break;
+    case 'partyCode':
+      handler.partyCode(message.number && { ...message, modules: uncoverBytes(kept.secret, unhex(message.nonce), message.modules) });
       break;
     case 'answer':
       questions.get(message.id)?.answer(message);

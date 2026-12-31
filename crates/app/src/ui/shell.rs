@@ -233,19 +233,24 @@ fn round_nav<'a>(
     with_tip(cx, b, tip)
 }
 
-/// Pairs a phone; in the accent's colour while one is connected.
+/// Pairs a phone; in the accent's colour while one is connected. During a party, leads to it.
 fn phone_button<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let pal = cx.pal;
-    let on = app.remote.connected();
-    let b = button(container(icon(Icon::Smartphone, 18.0)).center(36))
+    let party = app.remote.hosting.party.is_some();
+    let on = party || app.remote.connected();
+    let (glyph, tip) = if party {
+        (Icon::PartyPopper, "party.title")
+    } else {
+        (Icon::Smartphone, "remote.title")
+    };
+    let b = button(container(icon(glyph, 18.0)).center(36))
         .padding(0)
         .style(move |theme, status| button::Style {
             background: Some(iced::Background::Color(alpha(pal.bg, 0.72))),
             ..style::icon(pal, on)(theme, status)
         })
         .on_press(Message::Remote(RemoteMsg::Open));
-    let tip =
-        container(text(cx.t("remote.title")).size(size::SMALL)).padding([space::XS, space::S]);
+    let tip = container(text(cx.t(tip)).size(size::SMALL)).padding([space::XS, space::S]);
     tooltip(b, tip, tooltip::Position::Bottom)
         .gap(6)
         .style(style::elevated(pal))

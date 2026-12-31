@@ -340,6 +340,8 @@ function found({ tracks, albums, artists, playlists }, text) {
 
 let queueList = null;
 let queueShown = '';
+/** The party, while there is one. */
+let partyChip = null;
 /** The rows, by the name of their entry: the ones that stay are moved, not made again. */
 let rows = new Map();
 let withPast = false;
@@ -364,7 +366,9 @@ function queuePage() {
   queueList.addEventListener('pointerdown', (event) => { if (event.isPrimary) pressed = true; });
   queueShown = '';
   rows = new Map();
-  return page(t('tabQueue'), [h('div', { class: 'wide' }, h('div', { class: 'head' }, h('h1', { class: 'large', text: t('tabQueue') }))), queueList]);
+  partyChip = h('button', { class: 'chip', hidden: true, onclick: () => hooks.party() },
+    h('span', { class: 'inside party' }, icon('party'), h('span', { class: 'line' })));
+  return page(t('tabQueue'), [h('div', { class: 'wide' }, h('div', { class: 'head' }, h('h1', { class: 'large', text: t('tabQueue') }), partyChip)), queueList]);
 }
 
 /** A row of the queue. Its number is on it, for it changes with what comes before. */
@@ -377,8 +381,17 @@ function queueRow(track) {
     // A tap, or a screen reader, finds "move up" and "move down" in the menu.
     iconButton('handle', t('move', track.title), open, 'handle'),
   ] });
+  const by = h('span', { class: 'guest', hidden: true }, icon('guest'), h('span', { class: 'line' }));
+  row.querySelector('.by').append(by);
   const el = h('li', {}, h('div', { class: 'under', 'aria-hidden': 'true' }, h('span', { text: t('removeShort') }), icon('close')), row);
   el.track = track;
+  /** The guest who added it, if one did. */
+  el.sign = (name) => {
+    el.track = { ...track, by: name };
+    by.hidden = !name;
+    by.lastChild.textContent = name ?? '';
+    by.setAttribute('aria-label', name ? t('addedBy', name) : '');
+  };
   let held = null;
   let pulled = 0;
   const move = (x, time) => {
@@ -449,7 +462,7 @@ function renderQueue() {
   if (isLifted() || pressed || !queueList) return;
   const { start, total, tracks } = get('queue');
   const index = get('index');
-  const key = `${start} ${total} ${index} ${withPast} ${tracks.map((track) => track.id).join()}`;
+  const key = `${start} ${total} ${index} ${withPast} ${tracks.map((track) => `${track.id} ${track.by ?? ''}`).join()}`;
   if (key === queueShown) return;
   queueShown = key;
   if (!tracks.length) return queueList.replaceChildren(notice('queue', t('queueEmpty'), t('queueEmptyText'), { text: t('startFlow'), icon: 'play', run: () => actions.start({ kind: 'flow' }) }));
@@ -470,6 +483,7 @@ function renderQueue() {
     rows.set(name, row);
     row.dataset.name = name;
     row.index = start + i;
+    row.sign(track.by);
     row.classList.toggle('past', i < at);
     if (i < at) past.push(row);
     else if (i === at) now = row;
@@ -513,6 +527,9 @@ let late = 0;
 /** `covered`: the player is over the lists. */
 export function render(covered) {
   document.body.classList.toggle('is-playing', get('playing') && get('track') !== null);
+  const party = get('party');
+  partyChip.hidden = !party;
+  if (party) partyChip.querySelector('.line').textContent = t('guestCount', party.guests.filter((guest) => guest.here).length);
   clearTimeout(late);
   // Out of sight, it waits for the covers to have finished moving.
   if (current === 'queue' && !covered) renderQueue();

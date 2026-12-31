@@ -1,4 +1,8 @@
-//! The dialog that pairs a phone: a QR code to scan, or, before that, turning the remote on.
+//! The dialog that pairs a phone: a QR code to scan, or, before that, turning the remote on. The
+//! party has its own code there, never at the same time as this one: see [`party`].
+pub mod party;
+
+use crate::app::remote::party::View;
 use crate::app::remote::{Invitation, Invite, Problem, Status};
 use crate::app::{App, Ctx, Element, Message, RemoteMsg};
 use crate::pages::settings::SettingsMsg;
@@ -22,6 +26,11 @@ const QUIET: f32 = 14.0;
 
 /// How wide the dialog is.
 pub fn width(app: &App) -> f32 {
+    let hosting = &app.remote.hosting;
+    if hosting.view != View::Pair {
+        let shown = hosting.poster.as_ref().is_some_and(|p| p.url.is_some());
+        return if shown { WIDTH_CODE } else { WIDTH };
+    }
     match &app.remote.invite {
         Some(Invite {
             invitation: Ok(_),
@@ -32,7 +41,17 @@ pub fn width(app: &App) -> f32 {
     }
 }
 
+pub fn title<'a>(app: &App, cx: &Ctx<'a>) -> &'a str {
+    let party = app.remote.status == Status::On && app.remote.hosting.view != View::Pair;
+    cx.t(if party { "party.title" } else { "remote.title" })
+}
+
 pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
+    let hosting = &app.remote.hosting;
+    if app.remote.status == Status::On && hosting.view != View::Pair {
+        return party::view(cx, hosting);
+    }
+    let party = hosting.party.is_some();
     match (&app.remote.status, &app.remote.invite) {
         (Status::Off, _) => offer(cx),
         (Status::Failed(problem), _) => {
@@ -45,7 +64,16 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
             (Some((name, _)), _) => paired(cx, name),
             // Tried again by itself.
             (None, Err(problem)) => trouble(cx, problem, false),
-            (None, Ok(invitation)) => scan(cx, invite, invitation),
+            (None, Ok(invitation)) => {
+                let code = scan(cx, invite, invitation);
+                if party {
+                    column![party::not_for_guests(cx), code]
+                } else {
+                    column![code, party::invitation(cx)]
+                }
+                .spacing(space::L)
+                .into()
+            }
         },
         (Status::Starting, _) | (Status::On, None) => note(cx, cx.t("remote.starting")),
     }
@@ -161,6 +189,24 @@ impl fmt::Display for Place {
     }
 }
 
+/// The networks of this computer, to choose the one the code leads to.
+fn places<'a>(cx: &Ctx<'a>, addresses: &[Address], chosen: Option<&Address>) -> Element<'a> {
+    let pal = cx.pal;
+    let places: Vec<Place> = addresses.iter().cloned().map(Place).collect();
+    let pick = pick_list(places, chosen.cloned().map(Place), |Place(address)| {
+        Message::Remote(RemoteMsg::PickAddress(address))
+    })
+    .width(Length::Fill)
+    .text_size(size::BODY)
+    .padding([space::S, space::M])
+    .style(style::pick(pal))
+    .menu_style(style::pick_menu(pal));
+    let label = text(cx.t("remote.address"))
+        .size(size::SMALL + 0.5)
+        .color(pal.muted);
+    column![label, pick].spacing(space::XS).into()
+}
+
 /// A box in the dialog, told from it in every theme.
 fn sunken(pal: Pal) -> impl Fn(&iced::Theme) -> container::Style {
     move |_| container::Style {
@@ -216,21 +262,8 @@ fn scan<'a>(cx: &Ctx<'a>, invite: &'a Invite, invitation: &'a Invitation) -> Ele
     .spacing(space::S);
     let label = |key| text(cx.t(key)).size(size::SMALL + 0.5).color(pal.muted);
     if invite.addresses.len() > 1 {
-        let places: Vec<Place> = invite.addresses.iter().cloned().map(Place).collect();
-        let chosen = invite.address.clone().map(Place);
-        let pick = pick_list(places, chosen, |Place(address)| {
-            Message::Remote(RemoteMsg::PickAddress(address))
-        })
-        .width(Length::Fill)
-        .text_size(size::BODY)
-        .padding([space::S, space::M])
-        .style(style::pick(pal))
-        .menu_style(style::pick_menu(pal));
-        words = words.push(
-            column![label("remote.address"), pick]
-                .spacing(space::XS)
-                .padding(iced::Padding::default().top(space::S)),
-        );
+        let places = places(cx, &invite.addresses, invite.address.as_ref());
+        words = words.push(container(places).padding(iced::Padding::default().top(space::S)));
     }
     let url = row![
         text(invitation.url.as_str())

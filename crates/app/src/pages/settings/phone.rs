@@ -1,11 +1,12 @@
 //! « Téléphone »: DeezRust controlled from a phone on the same network.
 use super::sections::{s, stack};
 use super::SettingsMsg;
+use crate::app::remote::party::View;
 use crate::app::remote::Status;
 use crate::app::{App, Ctx, Element, Message, RemoteMsg};
 use crate::i18n::I18n;
 use crate::stats::unix_now;
-use crate::ui::pairing::trouble;
+use crate::ui::pairing::{party, trouble};
 use crate::ui::style;
 use crate::ui::theme::{size, space, SEMIBOLD};
 use crate::ui::widgets::buttons::{danger, primary, secondary};
@@ -28,6 +29,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         // Without a phone yet, the help is what matters.
         let first = app.remote.devices.is_empty();
         groups.insert(if first { 1 } else { 2 }, help);
+        groups.insert(1, group(cx, cx.t("party.title"), guests(app, cx)));
     } else {
         groups.push(help);
     }
@@ -66,12 +68,37 @@ fn main<'a>(app: &'a App, cx: &Ctx<'a>) -> Vec<Element<'a>> {
                 cx.pal,
                 Some(Icon::QrCode),
                 cx.t("settings.phone.pair_button"),
-                Some(Message::Remote(RemoteMsg::Open)),
+                Some(Message::Remote(RemoteMsg::Show(View::Pair))),
             ),
         )),
     }
     rows.push(port(app, cx));
     rows
+}
+
+/// The party: the button that leads to it, and who is there.
+fn guests<'a>(app: &'a App, cx: &Ctx<'a>) -> Vec<Element<'a>> {
+    let hosting = &app.remote.hosting;
+    let guests = hosting.party.as_ref().map(|p| p.guests.as_slice());
+    let button = cx.t(match guests {
+        Some(_) => "party.show",
+        None => "party.start",
+    });
+    let open = match guests {
+        Some(_) => RemoteMsg::Show(View::Party),
+        None => RemoteMsg::StartParty,
+    };
+    let button = primary(
+        cx.pal,
+        Some(Icon::PartyPopper),
+        button,
+        Some(Message::Remote(open)),
+    );
+    let first = setting_row(cx, cx.t("party.title"), Some(cx.t("party.short")), button);
+    let guests = guests.unwrap_or_default().iter();
+    std::iter::once(first)
+        .chain(guests.map(|g| party::guest(cx, g)))
+        .collect()
 }
 
 fn devices<'a>(app: &'a App, cx: &Ctx<'a>) -> Vec<Element<'a>> {

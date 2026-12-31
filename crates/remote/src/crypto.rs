@@ -17,6 +17,9 @@
 //!   `HMAC(X25519(ours, theirs), "join" + SHA-256(theirs + ours))`. The number that the person
 //!   compares comes from it, and the code for the icon goes hidden under it. Who only listens
 //!   learns neither, however long they try afterwards.
+//! - A guest of a party joins as a phone pairs, and comes back as a phone does, with the code of
+//!   the party and other words: `"party"`, `"party secret"` and `"party hello"`. The QR code of the
+//!   party, on an owner's phone, comes hidden under blocks of `HMAC(hash, "party code n" + nonce)`.
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::io;
@@ -86,6 +89,14 @@ pub fn hide(code: &str, key: &Bytes32, nonce: &Bytes32) -> String {
     let hidden: Vec<_> = code.bytes().zip(mask).map(|(a, b)| a ^ b).collect();
     // A longer code would lose its end; never the case of `random_code`.
     debug_assert_eq!(hidden.len(), code.len());
+    hex(&hidden)
+}
+
+/// `bytes`, of any length, for the phone whose secret has the hash `key` and nobody else, in
+/// hexadecimal. `nonce` must be new each time.
+pub fn hide_bytes(bytes: &[u8], key: &Bytes32, nonce: &Bytes32) -> String {
+    let masks = (0..).flat_map(|n: usize| sign(key, &format!("party code {n}"), nonce));
+    let hidden: Vec<_> = bytes.iter().zip(masks).map(|(a, b)| a ^ b).collect();
     hex(&hidden)
 }
 

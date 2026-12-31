@@ -335,6 +335,8 @@ struct Player {
     music: Arc<Music>,
     state: State,
     loved: Vec<Id>,
+    /// The party, while there is one: who asked for what.
+    turns: Option<Turns>,
     at: Instant,
 }
 
@@ -351,6 +353,7 @@ impl Player {
                 ..State::default()
             },
             loved,
+            turns: None,
             at: Instant::now(),
         };
         if !idle {
@@ -406,6 +409,69 @@ impl Player {
                 _ => self.next(),
             }
         }
+    }
+
+    /// Finds the tracks of the guests again, after anything that changed the queue.
+    fn follow(&mut self) {
+        let asked = self.turns.as_mut().map(|turns| {
+            let queue = self.state.queue.iter().map(|t| t.id).collect();
+            turns.told(queue, self.state.index);
+            turns.arrived();
+            turns.asked()
+        });
+        self.state.asked = Arc::new(asked.unwrap_or_default());
+    }
+
+    /// The party started, changed or ended.
+    fn party(&mut self, party: Option<&Party>) {
+        self.follow();
+        let Some(party) = party else {
+            self.turns = None;
+            return;
+        };
+        let turns = self.turns.get_or_insert_default();
+        let mut asked: Vec<_> = turns.list().into_iter().map(|a| a.guest).collect();
+        asked.dedup();
+        for guest in asked {
+            if !party.guests.iter().any(|g| g.id == guest) {
+                for index in turns.all_of(&guest) {
+                    Arc::make_mut(&mut self.state.queue).remove(index);
+                }
+                self.follow();
+                return self.party(Some(party));
+            }
+        }
+    }
+
+    fn add_for(&mut self, guest: String, track: Id) -> Added {
+        self.follow();
+        let Some(turns) = &mut self.turns else {
+            return Added::Failed;
+        };
+        if let Err(why) = turns.check(&guest, track) {
+            return Added::Refused(why);
+        }
+        let found = self.music.tracks.iter().find(|t| t.id == track);
+        let Some(found) = found.cloned() else {
+            return Added::Failed;
+        };
+        let at = turns.next_place(&guest);
+        turns.expect([Asked { guest, track }]);
+        Arc::make_mut(&mut self.state.queue).insert(at, found);
+        if self.state.index.is_none() {
+            self.go(0);
+        }
+        self.follow();
+        Added::Yes
+    }
+
+    fn take_back(&mut self, guest: &str, track: Id) -> bool {
+        self.follow();
+        let index = self.turns.as_ref().and_then(|t| t.take_back(guest, track));
+        if let Some(index) = index {
+            Arc::make_mut(&mut self.state.queue).remove(index);
+        }
+        index.is_some()
     }
 
     fn insert(&mut self, id: Id, next: bool) {
@@ -464,6 +530,9 @@ impl Player {
                     && !matches!(to, Place::After { index, track } if !is(&self.state.queue, index, track)) =>
             {
                 let playing = self.state.index;
+                if let Some(turns) = &mut self.turns {
+                    turns.moved(index);
+                }
                 let queue = Arc::make_mut(&mut self.state.queue);
                 let to = to.index(index, playing, queue.len());
                 let track = queue.remove(index);
@@ -501,6 +570,7 @@ impl Player {
         self.tick();
         let id = self.state.track.as_ref().map(|t| t.id);
         self.state.favourite = id.is_some_and(|id| self.loved.contains(&id));
+        self.follow();
         self.state.clone()
     }
 }
@@ -508,11 +578,43 @@ impl Player {
 const HELP: &str = "code      another pairing code
 cancel    cancel the code
 remove    unpair every phone
+party     starts a party and shows the code of its guests, or ends it
+skip      the next track
 offline   Deezer offline, or back
 account   signed out, or back in
 idle      nothing playing
 french, english
 quit";
+
+/// Light on dark, as most terminals are: inverted, the code still reads.
+fn draw_code(url: &str) {
+    use qrcode::render::unicode::Dense1x2;
+    if let Ok(code) = qrcode::QrCode::new(url) {
+        let mut image = code.render::<Dense1x2>();
+        let image = image
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark);
+        println!("{}", image.build());
+    }
+}
+
+/// The address with ours in its place: what is on this computer finds it whatever the network.
+fn local(url: &str) -> String {
+    let (_, rest) = url.rsplit_once(':').unwrap_or_default();
+    format!("http://127.0.0.1:{rest}")
+}
+
+fn show_party(server: &Server, qr: bool) {
+    let address = server.addresses().into_iter().next();
+    let Some(url) = address.and_then(|a| server.party_url(&a)) else {
+        return println!("No code for the guests: no network.");
+    };
+    if qr {
+        draw_code(&url);
+    }
+    println!("Guests:        {url}");
+    println!("Guests here:   {}", local(&url));
+}
 
 fn show_code(server: &Server, qr: bool) -> Option<Instant> {
     let pairing = match server.invite(None) {
@@ -523,21 +625,10 @@ fn show_code(server: &Server, qr: bool) -> Option<Instant> {
         }
     };
     if qr {
-        if let Ok(code) = qrcode::QrCode::new(&pairing.url) {
-            // Light on dark, as most terminals are: inverted, the code still reads.
-            let mut image = code.render::<qrcode::render::unicode::Dense1x2>();
-            println!(
-                "{}",
-                image
-                    .dark_color(qrcode::render::unicode::Dense1x2::Light)
-                    .light_color(qrcode::render::unicode::Dense1x2::Dark)
-                    .build()
-            );
-        }
+        draw_code(&pairing.url);
     }
     println!("Phone:         {}", pairing.url);
-    let (_, rest) = pairing.url.rsplit_once(':').unwrap_or_default();
-    println!("This computer: http://127.0.0.1:{rest}");
+    println!("This computer: {}", local(&pairing.url));
     Some(pairing.expires_at)
 }
 
@@ -582,8 +673,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         player.go(120);
     }
     let mut known = server.devices().len();
+    let mut party = None;
     loop {
         let mut answer = None;
+        let mut added = None;
         tokio::select! {
             _ = tick.tick() => {}
             line = lines.next_line(), if typing => match line.ok().flatten().as_deref().map(str::trim) {
@@ -592,6 +685,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some("code") => expires_at = show_code(&server, qr),
                 Some("cancel") => { server.cancel_invitation(); expires_at = None; }
                 Some("remove") => server.devices().iter().for_each(|d| server.remove(&d.id)),
+                Some("party") if server.party().is_some() => server.end_party(),
+                Some("party") => { server.start_party(); }
+                Some("skip") => player.next(),
                 Some("offline") => player.state.online = !player.state.online,
                 Some("account") => player.state.signed_in = !player.state.signed_in,
                 Some("idle") => {
@@ -621,6 +717,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let _ = reply.send(music.answer(query));
                     });
                 }
+                Some(Request::Guest(GuestRequest::Search { text, reply })) => {
+                    println!("A guest searches {text:?}");
+                    let music = music.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        let found = match music.answer(Query::Search(text)) {
+                            Answer::Search(found) => Some(found.tracks),
+                            _ => None,
+                        };
+                        let _ = reply.send(found);
+                    });
+                }
+                Some(Request::Guest(GuestRequest::Add { guest, track, reply })) => {
+                    added = Some((reply, player.add_for(guest, track)));
+                }
+                Some(Request::Guest(GuestRequest::TakeBack { guest, track, reply })) => {
+                    answer = Some((reply, player.take_back(&guest, track)));
+                }
+                Some(Request::Party(now)) => {
+                    let names = now.iter().flat_map(|p| &p.guests).map(|g| g.name.as_str());
+                    println!("Party: {}", if now.is_some() { names.collect::<Vec<_>>().join(", ") } else { "over".into() });
+                    player.party(now.as_ref());
+                    let number = now.map(|p| p.number);
+                    if number.is_some() && number != party {
+                        show_party(&server, qr);
+                    }
+                    party = number;
+                }
                 Some(Request::Devices(devices)) => {
                     let names = devices.iter().map(|d| format!("{}{}", d.name, if d.connected { " (connected)" } else { "" }));
                     println!("Phones: [{}]", names.collect::<Vec<_>>().join(", "));
@@ -639,6 +763,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some((reply, done)) = answer {
             println!("{}", if done { "done" } else { "refused" });
             let _ = reply.send(done);
+        }
+        if let Some((reply, added)) = added {
+            println!("{added:?}");
+            let _ = reply.send(added);
         }
     }
 }
