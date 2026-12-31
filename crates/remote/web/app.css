@@ -539,7 +539,8 @@ body:not(.offline):has(#player[hidden]) #banner { top: auto; bottom: calc(var(--
   .idle { grid-area: 1 / 1 / 8 / 3; } .idle .disc { display: none; }
   #screens { left: calc(76px + var(--left)); }
   #screens .scroll { padding-bottom: calc(var(--mini) + var(--bottom) + 24px); }
-  #screens { --left: 0px; }
+  /* The rail has taken this space: for what is inside only, or the screens go under the rail. */
+  #screens > * { --left: 0px; }
   #tabs { top: 0; right: auto; width: calc(76px + var(--left)); height: auto; flex-direction: column; justify-content: center; padding: var(--top) 0 var(--bottom) var(--left); background: var(--surface); }
   #tabs button { flex: none; height: 74px; }
   #mini { left: calc(84px + var(--left)); bottom: calc(var(--bottom) + 8px); }
