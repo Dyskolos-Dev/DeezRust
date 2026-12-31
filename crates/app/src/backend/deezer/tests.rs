@@ -1,4 +1,6 @@
 //! The real backend without an account: no test here reaches Deezer, but for the ignored one.
+mod resume;
+
 use super::*;
 use dz_core::settings::Language;
 use dz_offline::{DownloadManager, FetchError, FetchedAudio, Library, LibraryConfig};

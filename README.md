@@ -13,6 +13,8 @@ Client Deezer de bureau pour Windows et Linux, moderne, écrit entièrement en R
   synchronisées, coups de cœur et historique.
 - **Son** : jusqu'au FLAC selon votre abonnement, enchaînement sans blanc, fondu enchaîné,
   égaliseur, normalisation du volume, choix de la sortie audio.
+- **Reprise** : à l'ouverture, le dernier titre et sa file d'attente reviennent, en pause, là où
+  vous les aviez laissés.
 - **Hors connexion** : téléchargez des titres, des albums et des playlists. Les playlists
   téléchargées suivent leurs changements sur Deezer. Sans réseau, DeezRust s'ouvre directement sur
   vos téléchargements, puis se reconnecte tout seul.

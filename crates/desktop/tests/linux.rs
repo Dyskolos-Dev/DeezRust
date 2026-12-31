@@ -112,12 +112,15 @@ fn playerctl_sees_and_drives_the_player() {
     let bus = Connection::session().unwrap();
     let name = "org.mpris.MediaPlayer2.deezrust";
     let path = "/org/mpris/MediaPlayer2";
-    let player = Proxy::new(&bus, name, path, "org.mpris.MediaPlayer2.Player").unwrap();
-    let root = Proxy::new(&bus, name, path, "org.mpris.MediaPlayer2").unwrap();
+    let proxy = |interface| Proxy::new(&bus, name, path, interface).unwrap();
     until("the player", || {
+        // A new one each time: one that reads before the player is on the bus keeps that error.
+        let player = proxy("org.mpris.MediaPlayer2.Player");
         let status = player.get_property::<String>("PlaybackStatus");
         status.is_ok_and(|s| s == "Playing")
     });
+    let player = proxy("org.mpris.MediaPlayer2.Player");
+    let root = proxy("org.mpris.MediaPlayer2");
     let entry: String = root.get_property("DesktopEntry").unwrap();
     assert_eq!(entry, "deezrust");
     root.call_method("Raise", &()).unwrap();

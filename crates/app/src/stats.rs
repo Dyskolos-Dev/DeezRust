@@ -41,6 +41,8 @@ pub struct Stats {
     listening: Listening,
     /// Where the tracks playing now were started from.
     pub source: &'static str,
+    /// How much was already heard of the next track announced: it was playing when the app closed.
+    pub resumed: Option<u64>,
     pub period: Period,
     pub report: Loadable<Report>,
 }
@@ -57,6 +59,7 @@ impl Stats {
             recorder: Recorder::start(place),
             listening: Listening::default(),
             source: "other",
+            resumed: None,
             period: Period::default(),
             report: Loadable::Loading,
         }
@@ -115,19 +118,28 @@ impl App {
             return;
         }
         let now = unix_now();
+        let resumed = match event {
+            PlayerEvent::TrackChanged(Some(_)) => self.stats.resumed.take(),
+            _ => None,
+        };
         let listening = &mut self.stats.listening;
+        let offline = |id| !self.online || self.downloads.tracks.contains(&id);
         let notes = match event {
             // The same track announced again goes on.
             PlayerEvent::TrackChanged(Some(track)) if listening.track_id() == Some(track.id) => {
                 Vec::new()
             }
             PlayerEvent::TrackChanged(Some(track)) if !is_episode(track) => {
-                let offline = !self.online || self.downloads.tracks.contains(&track.id);
-                listening.start(track, self.stats.source, offline, now)
+                let notes = listening.start(track, self.stats.source, offline(track.id), now);
+                listening.goes_on(resumed.unwrap_or(0));
+                notes
             }
             PlayerEvent::TrackChanged(_) => listening.finish(),
             PlayerEvent::Playing(playing) => {
                 listening.playing(*playing);
+                if let Some(id) = listening.track_id().filter(|_| *playing) {
+                    listening.begins(offline(id), now);
+                }
                 Vec::new()
             }
             PlayerEvent::Position {

@@ -1,6 +1,7 @@
 //! The play queue: order, current position, shuffle and repeat. Pure logic, no audio.
 use dz_core::model::Track;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RepeatMode {
@@ -12,12 +13,15 @@ pub enum RepeatMode {
     One,
 }
 
-/// What the UI shows: the tracks in play order and where playback is.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// What the UI shows: the tracks in play order and where playback is. Also all it takes to put the
+/// queue back later ([`crate::Player::restore`]).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct QueueSnapshot {
     pub tracks: Vec<Track>,
     pub current: Option<usize>,
     pub shuffle: bool,
+    /// With shuffle on, the order that comes back once it is off, as indices of `tracks`.
+    pub original: Vec<usize>,
     pub repeat: RepeatMode,
 }
 
@@ -112,11 +116,35 @@ impl Queue {
     }
 
     pub(crate) fn snapshot(&self) -> QueueSnapshot {
+        let original = if self.shuffle {
+            let entries = self.entries.iter().enumerate();
+            let at: HashMap<u64, usize> = entries.map(|(i, e)| (e.uid, i)).collect();
+            let order = self.original.iter();
+            order.filter_map(|uid| at.get(uid).copied()).collect()
+        } else {
+            Vec::new()
+        };
         QueueSnapshot {
             tracks: self.entries.iter().map(|e| e.track.clone()).collect(),
             current: self.current,
             shuffle: self.shuffle,
+            original,
             repeat: self.repeat,
+        }
+    }
+
+    /// The queue `saved` was taken of, in place of this one. Indices out of range are ignored: it
+    /// may come from a file.
+    pub(crate) fn restore(&mut self, saved: QueueSnapshot) {
+        self.entries = self.make_entries(saved.tracks);
+        self.current = saved.current.filter(|c| *c < self.entries.len());
+        self.shuffle = saved.shuffle;
+        self.repeat = saved.repeat;
+        self.original.clear();
+        if saved.shuffle {
+            let order = saved.original.into_iter();
+            let uids = order.filter_map(|i| self.entries.get(i).map(|e| e.uid));
+            self.original.extend(uids);
         }
     }
 
@@ -548,6 +576,47 @@ mod tests {
         q.remove(1);
         assert_eq!(q.current_index(), None);
         assert!(q.clear_upcoming());
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn a_saved_queue_comes_back_whole() {
+        let mut q = queue(20, 7);
+        q.set_repeat(RepeatMode::All);
+        q.set_shuffle(true);
+        q.advance(false);
+        q.insert_next(vec![t(8)]);
+        q.remove(5);
+        let saved = q.snapshot();
+        let mut again = Queue::new(1);
+        again.set(vec![t(99)], 0);
+        again.restore(saved.clone());
+        assert_eq!(again.snapshot(), saved);
+        assert_eq!(again.current().unwrap().track, q.current().unwrap().track);
+        // What was changed while shuffled, and the order from before, survive the way back.
+        again.append(vec![t(30)]);
+        q.append(vec![t(30)]);
+        again.set_shuffle(false);
+        q.set_shuffle(false);
+        assert_eq!(ids(&again), ids(&q));
+        assert_eq!(again.current_index(), q.current_index());
+        assert!(again.snapshot().original.is_empty());
+    }
+
+    #[test]
+    fn a_damaged_saved_queue_is_harmless() {
+        let mut q = Queue::new(1);
+        q.restore(QueueSnapshot {
+            tracks: (1..=3).map(t).collect(),
+            current: Some(3),
+            shuffle: true,
+            original: vec![2, 9, 2, 0],
+            ..Default::default()
+        });
+        assert_eq!(q.current_index(), None);
+        q.set_shuffle(false);
+        assert_eq!(ids(&q), vec![3, 1, 2], "those without a place come last");
+        q.restore(QueueSnapshot::default());
         assert!(q.is_empty());
     }
 

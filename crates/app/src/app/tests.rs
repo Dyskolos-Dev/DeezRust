@@ -7,6 +7,7 @@
 //! these (a PNG takes a renderer of its own: the whole set takes long).
 mod queue;
 mod remote;
+mod resume;
 
 use super::*;
 use crate::backend::mock::MockBackend;
