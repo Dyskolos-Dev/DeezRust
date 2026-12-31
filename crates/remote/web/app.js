@@ -1,0 +1,320 @@
+// Puts the page together: what is shown, and what comes over it.
+import * as browse from './browse.js';
+import { $, art, drawer, follow, h, icon, knock, toast } from './dom.js';
+import * as link from './link.js';
+import * as player from './player.js';
+import { actions, get, isKnown, receive, watch } from './state.js';
+import { setLanguage, t } from './texts.js';
+
+const app = $('#app');
+const sheet = $('#sheet');
+const scrim = $('#scrim');
+const gate = $('#gate');
+const banner = $('#banner');
+const isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.userAgent.includes('Mac') && navigator.maxTouchPoints > 1);
+
+// An iPhone takes the start_url of a manifest for its icon, where the code for the new icon could
+// not go: it only gets the meta tags.
+if (!isApple) document.head.append(h('link', { rel: 'manifest', href: '/manifest.json' }));
+
+// Colours
+
+const parse = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const linear = (c) => (c <= 10 ? c / 3294 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+const luminance = (rgb) => rgb.reduce((sum, c, i) => sum + linear(c) * [0.2126, 0.7152, 0.0722][i], 0);
+const mix = (a, b, share) => a.map((c, i) => Math.round(c + (b[i] - c) * share));
+
+/** The accent, lightened until it reads at `ratio` on a ground of luminance `ground`. */
+function legible(rgb, ground, ratio) {
+  for (let share = 0; share <= 1; share += 0.05) {
+    const lighter = mix(rgb, [255, 255, 255], share);
+    if ((luminance(lighter) + 0.05) / (ground + 0.05) >= ratio) return lighter;
+  }
+  return [255, 255, 255];
+}
+
+let accent = '';
+
+function paint() {
+  const wanted = get('accent') ?? '#FF4F1F';
+  if (wanted === accent) return;
+  accent = wanted;
+  const rgb = parse(wanted);
+  const fill = legible(rgb, 0.006, 3);
+  const { style } = document.documentElement;
+  style.setProperty('--accent', `rgb(${fill})`);
+  // On the backdrops as well, which are lighter than the app.
+  style.setProperty('--accent-text', `rgb(${legible(rgb, 0.035, 4.5)})`);
+  style.setProperty('--on-accent', luminance(fill) > 0.28 ? '#100E14' : '#fff');
+}
+
+// What is on top gets the attention, and the back button of the phone closes it.
+
+let ignored = 0;
+let guarded = false;
+
+const closable = () => !sheetPanel.isOpen && !player.isOpen() && browse.depth() === 0 ? false : true;
+
+function closeTop() {
+  if (sheetPanel.isOpen) sheetPanel.close();
+  else if (player.isOpen()) player.close();
+  else browse.pop();
+}
+
+/** One entry in the history stands for whatever can be closed. */
+function moved() {
+  app.inert = player.isOpen() || sheetPanel.isOpen;
+  $('#player').inert = sheetPanel.isOpen;
+  if (closable() && !guarded) {
+    guarded = true;
+    history.pushState({ over: true }, '');
+  } else if (!closable() && guarded) {
+    guarded = false;
+    ignored += 1;
+    history.back();
+  }
+}
+
+addEventListener('popstate', () => {
+  if (ignored) { ignored -= 1; return; }
+  guarded = false;
+  if (closable()) closeTop();
+  moved();
+});
+
+// The sheet of actions
+
+const sheetPanel = drawer(sheet, {
+  progress(shown, time) {
+    scrim.style.transition = time ? `opacity ${time}ms` : 'none';
+    scrim.style.opacity = Math.min(shown, 1) * 0.6;
+  },
+  opened: moved,
+  closed() { scrim.hidden = true; onSheetClosed?.(); onSheetClosed = null; },
+});
+let onSheetClosed = null;
+scrim.addEventListener('click', () => closeSheet());
+addEventListener('keydown', (event) => { if (event.key === 'Escape' && closable()) { closeTop(); moved(); } });
+follow(sheet, {
+  begin: (axis, { dy }) => axis === 'y' && dy > 0,
+  move: ({ dy }) => sheetPanel.pull(Math.max(dy, 0)),
+  end: ({ dy, vy }) => { sheetPanel.release(Math.max(dy, 0), vy); moved(); },
+});
+
+function openSheet(label, ...content) {
+  sheet.setAttribute('aria-label', label);
+  sheet.replaceChildren(h('div', { class: 'grip' }), ...content.filter(Boolean));
+  scrim.hidden = false;
+  sheetPanel.open(400);
+  sheet.querySelector('button')?.focus({ preventScroll: true });
+}
+
+function closeSheet() {
+  sheetPanel.close(280);
+  moved();
+}
+
+function action(name, text, run, { small, danger } = {}) {
+  return h('button', { class: `action${danger ? ' danger' : ''}`, onclick: run }, icon(name), h('span', {}, text, small && h('small', { text: small })));
+}
+
+function menu(track, source) {
+  if (!track) return;
+  const act = (run, said, glyph) => () => { knock(); const sent = run(); closeSheet(); if (sent && said) toast(t(said), glyph); };
+  const playing = track.id === get('track')?.id && !source && player.isOpen();
+  openSheet(t('actionsFor', track.title),
+    h('header', {}, art(track.cover, 160, { eager: true }), h('div', { class: 'names' }, h('b', { class: 'line', text: track.title }), h('span', {}, h('span', { class: 'line', text: [track.artists, track.album].filter(Boolean).join(' · ') })))),
+    !playing && action('play', t('playNow'), act(() => (source ? actions.startAt(source, track.id) : actions.start({ kind: 'track', id: track.id })))),
+    action('play-next', t('playNext'), act(() => actions.playNext(track.id), 'willPlayNext', 'play-next')),
+    action('enqueue', t('enqueue'), act(() => actions.enqueue(track.id), 'enqueued')),
+    playing && action('queue', t('tabQueue'), () => { closeSheet(); showQueue(); }),
+    playing && action('phone', t('remoteOf', link.computer), () => device()));
+}
+
+function device() {
+  openSheet(t('remoteOf', link.computer),
+    h('header', {}, h('span', { class: 'tile' }, icon('computer')), h('div', { class: 'names' }, h('b', { class: 'line', text: link.computer }), h('span', {}, h('i', { class: 'dot' }), `${t('connectedTo')} DeezRust`))),
+    !link.atHome && action('add', t('install'), install, { small: t('installText') }),
+    action('unpaired', t('forget'), askForget, { small: t('forgetText'), danger: true }));
+}
+
+function askForget() {
+  openSheet(t('forgetAsk'), h('h2', { text: t('forgetAsk') }), h('p', { class: 'about', text: t('forgetText') }),
+    h('div', { class: 'buttons' },
+      h('button', { class: 'pill quiet', text: t('cancel'), onclick: closeSheet }),
+      h('button', { class: 'pill danger', text: t('forget'), onclick() { closeSheet(); link.forget(); } })));
+}
+
+function install() {
+  // An iPhone gives its icons a storage of their own, without our secret: the icon is made with a
+  // code in its address, that pairs it when it opens for the first time.
+  if (isApple) {
+    link.send({ t: 'home' });
+    onSheetClosed = () => history.replaceState(history.state, '', '/');
+  }
+  openSheet(t('install'), h('h2', { text: t('install') }), h('p', { class: 'about', text: t('installText') }),
+    h('ol', { class: 'steps' }, t(isApple ? 'installIos' : 'installOther').map((text) => h('li', { text }))),
+    isApple && h('p', { class: 'about', text: t('installIosNote') }),
+    h('div', { class: 'buttons' }, h('button', { class: 'pill quiet', text: t('close'), onclick: closeSheet })));
+}
+
+// Before the app: pairing, waiting, and what went wrong
+
+let gateShown = 'splash';
+
+function scene(glyph, trying) {
+  return h('div', { class: `scene${trying ? ' trying' : ''}`, 'aria-hidden': 'true' },
+    h('div', { class: 'device' }, icon('phone')), h('div', { class: 'wire' }, h('i'), h('i'), h('i')),
+    h('div', { class: 'device own' }, icon(glyph)));
+}
+
+function codeForm() {
+  const input = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', inputmode: 'url', enterkeyhint: 'go' });
+  const wrong = h('div', { class: 'wrong', role: 'alert' });
+  const submit = (event) => {
+    event.preventDefault();
+    const code = link.readCode(input.value);
+    if (code) link.pairWith(code);
+    else wrong.textContent = t('codeWrong');
+  };
+  return h('form', { onsubmit: submit }, h('label', {}, t('codeLabel'), input), wrong, h('button', { class: 'pill', text: t('connect') }));
+}
+
+const GATES = {
+  pairing: () => [scene('glyph', true), h('h1', { text: t('pairing') }), h('p', { text: t('pairingText') })],
+  unpaired: () => (link.atHome
+    ? [scene('unpaired'), h('h1', { text: t('homeUnpaired') }), h('p', { text: t('homeUnpairedText') })]
+    : [scene('scan'), h('h1', { text: t('unpaired') }), h('p', { text: t('unpairedText') })]),
+  code: () => [scene('expired'), h('h1', { text: t('badCode') }), h('p', { text: t('badCodeText') })],
+  removed: () => [scene('unpaired'), h('h1', { text: t('removedTitle') }), h('p', { text: t('removedText') })],
+  busy: () => [scene('wait'), h('h1', { text: t('busy') }), h('p', { text: t('busyText') })],
+  unreachable: () => [scene('unreachable', true), h('h1', { text: t('unreachable') }), h('p', { text: t('unreachableText') }),
+    h('ul', { class: 'checks' }, ['computer', 'open', 'wifi'].map((name, i) => h('li', {}, icon(name), h('span', { text: t('checks')[i] })))),
+    h('p', { class: 'small', text: t('unreachableNote') })],
+  signedOut: () => [scene('account'), h('h1', { text: t('signedOut') }), h('p', { text: t('signedOutText') })],
+};
+
+/** Shows the screen `name` over everything; null for the app itself. */
+function showGate(name) {
+  if (name === gateShown) return;
+  const before = gateShown;
+  gateShown = name;
+  app.hidden = name !== null && !isKnown();
+  if (!name) {
+    gate.classList.add('out');
+    gate.inert = true;
+    setTimeout(() => { if (!gateShown) { gate.hidden = true; gate.replaceChildren(); } }, 420);
+    return;
+  }
+  gate.hidden = false;
+  gate.inert = false;
+  void gate.offsetWidth;
+  gate.classList.remove('out');
+  if (name === 'splash') return;
+  const foot = h('div', { class: 'foot' });
+  if (name === 'unreachable') foot.append(h('button', { class: 'pill', text: t('retry'), onclick() { knock(); link.retryNow(); } }));
+  if (['unpaired', 'code', 'removed'].includes(name)) {
+    const button = h('button', { class: 'text-button', text: t('haveCode'), onclick() { foot.replaceChildren(codeForm()); foot.querySelector('input').focus(); } });
+    foot.append(button);
+  }
+  const middle = h('div', { class: 'middle' }, GATES[name]());
+  gate.replaceChildren(h('div', { class: 'brand' }, h('img', { src: '/icon.svg', alt: '' }), h('span', { class: 'wordmark', text: 'DeezRust' })), middle, foot);
+  if (before !== null) middle.animate?.([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }], { duration: 420, easing: 'ease-out' });
+}
+
+// How long the connection has been gone
+
+let lostSince = null;
+let lostTimer = 0;
+
+function follows() {
+  const { status } = link;
+  const lost = ['lost', 'connecting', 'pairing'].includes(status);
+  if (!lost) { lostSince = null; clearTimeout(lostTimer); } else if (lostSince === null) {
+    lostSince = performance.now();
+    lostTimer = setTimeout(refreshStatus, 1000);
+  }
+  const gone = lostSince === null ? 0 : performance.now() - lostSince;
+  document.body.classList.toggle('lost', status === 'lost' && gone > 900);
+  let news = null;
+  let name = null;
+  if (['unpaired', 'code', 'removed', 'busy'].includes(status)) name = status;
+  else if (lost && gone > 7000) name = 'unreachable';
+  else if (status === 'pairing') name = 'pairing';
+  else if (!isKnown()) name = 'splash';
+  else if (status === 'lost') news = gone > 900 ? 'reconnecting' : null;
+  else if (!get('signedIn')) name = 'signedOut';
+  else if (!get('online')) news = 'offline';
+  showGate(name);
+  document.body.classList.toggle('offline', news === 'offline');
+  if (news !== banner.dataset.news) {
+    banner.dataset.news = news;
+    banner.hidden = !news;
+    banner.replaceChildren(...(news ? [news === 'offline' ? icon('offline') : h('i', { class: 'spinner' }), h('span', { class: 'line', text: t(news) })] : []));
+  }
+}
+
+function refreshStatus() {
+  follows();
+  if (lostSince !== null) lostTimer = setTimeout(refreshStatus, 1000);
+}
+
+// The app itself
+
+let built = false;
+
+function showQueue() {
+  browse.select('queue');
+  player.close();
+  moved();
+}
+
+function build() {
+  built = true;
+  player.build($('#player'), $('#mini'), app, { menu, queue: showQueue, opened: moved, closed: moved, render });
+  browse.build($('#screens'), $('#tabs'), { menu, device, moved, play: () => player.open() });
+}
+
+function render() {
+  if (!isKnown()) return;
+  const language = get('language');
+  if (language && setLanguage(language)) {
+    player.reset();
+    const open = built && player.isOpen();
+    built = false;
+    // The gate is written again as well.
+    if (gateShown && gateShown !== 'splash') gateShown = '';
+    build();
+    if (open) player.open(0);
+  }
+  paint();
+  if (!built) {
+    build();
+    app.hidden = false;
+    // The remote is for what plays now: that comes first.
+    if (get('track')) player.open(0);
+  }
+  player.render(accent);
+  browse.render(player.isOpen());
+  follows();
+}
+
+watch(render);
+let wasLost = false;
+document.body.dataset.started = 'yes';
+link.start({
+  status(status) {
+    if (status === 'on' && wasLost && built) { player.reset(); player.render(accent); browse.refresh(); }
+    wasLost = status !== 'on';
+    follows();
+  },
+  state: (message) => document.fonts.ready.then(() => receive(message)),
+  home(code) { if (sheetPanel.isOpen) history.replaceState(history.state, '', `/#home.${code}`); },
+});
+follows();
+
+setInterval(() => { if (built && document.visibilityState === 'visible') player.tick(); }, 250);
+
+// Two fingers, or two taps, do not zoom an app.
+document.addEventListener('gesturestart', (event) => event.preventDefault());
+document.addEventListener('contextmenu', (event) => { if (!event.target.closest('input')) event.preventDefault(); });

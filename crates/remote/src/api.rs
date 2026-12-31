@@ -117,6 +117,11 @@ pub enum Command {
     },
     /// Something the phone was given in answer to a [`Query`].
     Start(Source),
+    /// Plays `source` from `track` on: a track the phone saw in its [`Query::Tracks`].
+    StartAt {
+        source: Source,
+        track: Id,
+    },
     PlayNext(Id),
     Enqueue(Id),
 }
@@ -145,6 +150,8 @@ pub enum Query {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+// One at a time, on its way to a phone: its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Answer {
     Search(SearchResults),
     Library {

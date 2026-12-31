@@ -3,9 +3,40 @@ name = "dz-remote"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "DeezRust controlled from a phone: the server on the local network and the web app it serves"
 
 [dependencies]
 dz-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
+bytes = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+getrandom = "0.4"
+hmac = "0.13"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+sha2 = "0.11"
+subtle = "2.6"
+# The WebSocket protocol only, on the connections hyper accepted: no TLS, no client.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+if-addrs = "0.16"
+
+[dev-dependencies]
+# The QR code of the demo, in the terminal.
+qrcode = { version = "0.14", default-features = false }
+tempfile = "3.27.0"
+tracing-subscriber = "0.3"
