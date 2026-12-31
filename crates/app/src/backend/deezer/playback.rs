@@ -1,11 +1,13 @@
 //! Between the player and Deezer: opening the streams it asks for, turning its events into the
 //! UI's, keeping mixes endless and telling Deezer what was listened to.
+use super::resume::{Carried, Resume};
 use super::{is_network, Shared};
 use crate::backend::{
-    is_episode, track_episode, BackendError, BackendEvent, PlayerEvent as UiEvent, RepeatMode,
+    is_episode, track_episode, BackendError, BackendEvent, ErrorKind, PlayerEvent as UiEvent,
+    RepeatMode,
 };
 use dz_core::{Id, Mix, Track};
-use dz_deezer::TrackStream;
+use dz_deezer::{Session, TrackStream};
 use dz_player::{
     MediaSource, PlaybackState, Player, PlayerEvent, PlayerStatus, SourceError, SourceProvider,
 };
@@ -40,7 +42,13 @@ impl SourceProvider for Source {
             self.shared.note_quality(track.id, quality);
             return Ok(source);
         }
-        match self.runtime.block_on(open(&self.shared, track)) {
+        // As a task: the app may close while it waits for the network, which just ends it then.
+        let (shared, wanted) = (self.shared.clone(), track.clone());
+        let opening = self
+            .runtime
+            .spawn(async move { open(&shared, &wanted).await });
+        let opened = self.runtime.block_on(opening);
+        match opened.unwrap_or_else(|e| Err(BackendError::new(e.to_string()))) {
             Ok(stream) => {
                 self.shared.forget_failure(track.id);
                 if let Some(quality) = stream.quality() {
@@ -64,10 +72,26 @@ impl SourceProvider for Source {
     }
 }
 
+impl Shared {
+    /// The session; without network since the start, the one that opens once there is some, for
+    /// as long as other failures of the network are waited for.
+    async fn current_or_wait(&self, retries: &mut u32) -> Result<Session, BackendError> {
+        loop {
+            match self.current() {
+                Err(e) if e.kind == ErrorKind::Network && *retries < NETWORK_RETRIES => {
+                    *retries += 1;
+                    tokio::time::sleep(RETRY_AFTER).await;
+                }
+                current => return current,
+            }
+        }
+    }
+}
+
 async fn open(shared: &Arc<Shared>, track: &Track) -> Result<TrackStream, BackendError> {
     let mut retries = 0;
     loop {
-        let session = shared.current()?;
+        let session = shared.current_or_wait(&mut retries).await?;
         let opened = match track_episode(track) {
             Some(episode) => session.open_episode(&episode).await,
             None => session.open_track(track, shared.quality()).await,
@@ -132,22 +156,41 @@ pub fn snapshot(status: PlayerStatus) -> Vec<BackendEvent> {
 }
 
 /// Forwards the player's events on a thread of its own, as long as the player lives.
-pub fn follow(shared: Arc<Shared>, player: Player, runtime: Handle) -> std::io::Result<()> {
+pub fn follow(
+    shared: Arc<Shared>,
+    player: Player,
+    resume: Arc<Resume>,
+    runtime: Handle,
+) -> std::io::Result<()> {
     let events = player.subscribe();
     std::thread::Builder::new()
         .name("deezrust-player-events".into())
         .spawn(move || {
             let mut listen = Listen::default();
             let mut track_duration = 0;
+            let (mut playing, mut low) = (false, false);
+            let extend = || runtime.spawn(extend_mix(shared.clone(), player.clone()));
             while let Ok(event) = events.recv() {
                 match event {
                     PlayerEvent::TrackChanged { track, .. } => {
                         track_duration = track_ms(track.as_ref());
-                        listen = Listen::new(track.clone());
+                        listen = match resume.carried().filter(|_| track.is_some()) {
+                            Some(carried) => Listen::going_on(track.clone(), carried),
+                            None => Listen::new(track.clone()),
+                        };
+                        resume.heard(listen.heard_ms);
+                        resume.changed();
                         shared.player_event(UiEvent::TrackChanged(track.map(Box::new)));
                     }
                     PlayerEvent::StateChanged(state) => {
-                        shared.player_event(UiEvent::Playing(is_playing(state)));
+                        playing = is_playing(state);
+                        if !playing {
+                            resume.changed();
+                        } else if resume.release() && low {
+                            // The mix did not grow while its queue waited.
+                            extend();
+                        }
+                        shared.player_event(UiEvent::Playing(playing));
                     }
                     PlayerEvent::Position {
                         position_ms,
@@ -157,21 +200,29 @@ pub fn follow(shared: Arc<Shared>, player: Player, runtime: Handle) -> std::io::
                         if let Some(track) = listen.heard(position_ms, duration_ms) {
                             runtime.spawn(log_listen(shared.clone(), track));
                         }
+                        resume.heard(listen.heard_ms);
+                        if playing {
+                            resume.moved();
+                        } else {
+                            resume.changed();
+                        }
                         shared.player_event(UiEvent::Position {
                             position_ms,
                             duration_ms,
                         });
                     }
                     PlayerEvent::QueueChanged(queue) => {
-                        if runs_low(&queue) {
-                            runtime.spawn(extend_mix(shared.clone(), player.clone()));
+                        low = runs_low(&queue);
+                        if low && !resume.is_waiting() {
+                            extend();
                         }
+                        resume.changed();
                         for event in queue_events(queue) {
                             shared.player_event(event);
                         }
                     }
                     PlayerEvent::EndOfQueue => {
-                        runtime.spawn(extend_mix(shared.clone(), player.clone()));
+                        extend();
                     }
                     PlayerEvent::Error { track, message } => {
                         shared.player_event(UiEvent::Error(shared.playback_error(track, &message)));
@@ -219,6 +270,25 @@ impl Listen {
         }
     }
 
+    /// The listen of a track that came back with the app: what was heard before counts, once.
+    fn going_on(track: Option<Track>, carried: Carried) -> Self {
+        let mut listen = Self::new(track);
+        listen.heard_ms = carried.heard_ms;
+        listen.last_ms = carried.position_ms;
+        if carried.heard_ms >= Self::enough(track_ms(listen.track.as_ref())) {
+            listen.track = None;
+        }
+        listen
+    }
+
+    /// How much of a track must be heard for it to count.
+    fn enough(duration_ms: u64) -> u64 {
+        match duration_ms {
+            0 => LISTEN_MS,
+            ms => LISTEN_MS.min(ms / 2),
+        }
+    }
+
     /// Returns the track once, when it has been heard long enough to count.
     fn heard(&mut self, position_ms: u64, duration_ms: u64) -> Option<Track> {
         let step = position_ms.saturating_sub(self.last_ms);
@@ -227,11 +297,7 @@ impl Listen {
         if step <= 1_500 {
             self.heard_ms += step;
         }
-        let enough = match duration_ms {
-            0 => LISTEN_MS,
-            ms => LISTEN_MS.min(ms / 2),
-        };
-        if self.heard_ms < enough {
+        if self.heard_ms < Self::enough(duration_ms) {
             return None;
         }
         self.track.take()
@@ -252,7 +318,12 @@ async fn extend_mix(shared: Arc<Shared>, player: Player) {
 async fn try_extend(shared: &Arc<Shared>, player: &Player) -> Result<(), BackendError> {
     let mut retries = 0;
     while let Some(playing) = shared.mix() {
-        let session = shared.current()?;
+        let session = match shared.current_or_wait(&mut retries).await {
+            Ok(session) => session,
+            // The next track asks again.
+            Err(e) if e.kind == ErrorKind::Network => return Ok(()),
+            Err(e) => return Err(e),
+        };
         let queue = player.status().queue.tracks;
         let mix = Mix {
             id: playing.id.clone(),
@@ -369,8 +440,8 @@ mod tests {
         let queue = |current, repeat| dz_player::QueueSnapshot {
             tracks: (1..=10).map(|id| track(id, true)).collect(),
             current,
-            shuffle: false,
             repeat,
+            ..Default::default()
         };
         use dz_player::RepeatMode::{All, Off};
         assert!(!runs_low(&queue(Some(6), Off)));
@@ -391,6 +462,28 @@ mod tests {
             logged.extend(listen.heard(120_000 + i * 250, 200_000));
         }
         assert_eq!(ids(&logged), [7]);
+    }
+
+    #[test]
+    fn a_listen_goes_on_after_a_restart_and_counts_once() {
+        let back = |heard_ms| {
+            let position_ms = 100_000;
+            let carried = Carried {
+                heard_ms,
+                position_ms,
+            };
+            let mut listen = Listen::going_on(Some(track(7, true)), carried);
+            // Announced where it was: nothing of that was heard.
+            assert_eq!(listen.heard(100_000, 200_000), None);
+            (1..=200).find_map(|i| {
+                let logged = listen.heard(100_000 + i * 250, 200_000);
+                logged.map(|_| i * 250)
+            })
+        };
+        assert_eq!(back(0), Some(30_000));
+        assert_eq!(back(20_000), Some(10_000));
+        // Deezer was told before the restart.
+        assert_eq!(back(30_000), None);
     }
 
     #[test]

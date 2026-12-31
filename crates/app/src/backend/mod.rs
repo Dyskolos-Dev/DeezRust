@@ -296,6 +296,14 @@ pub enum LibraryItem {
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
     Player(PlayerEvent),
+    /// What was playing last time is back, in pause; the events of the player that follow say
+    /// what it is.
+    Resumed {
+        /// The mix that feeds the queue.
+        mix: Option<String>,
+        /// How much of the current track was heard already.
+        heard_ms: u64,
+    },
     /// The whole download list, whenever it changes.
     Downloads(Downloads),
     Update(UpdateStatus),
@@ -386,8 +394,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Never offers this version again.
     fn skip_update(&self) -> Fut<()>;
 
-    /// The app quits: installs a downloaded update when the settings say so.
+    /// The app quits: saves what plays, then installs a downloaded update when the settings say
+    /// so.
     fn shutdown(&self);
+    /// The system may end the app at any moment: saves what plays, for the next start.
+    fn save_playback(&self) {}
 
     /// Settings changed in the UI: apply what concerns the backend (audio, Discord, system…).
     fn apply_settings(&self, settings: Settings) -> Fut<()>;

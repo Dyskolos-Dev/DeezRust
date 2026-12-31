@@ -597,9 +597,7 @@ impl App {
 
     pub(super) fn player(&mut self, command: PlayerCommand) -> Task<Message> {
         if let PlayerCommand::Play { mix, .. } = &command {
-            self.flow_queue = mix
-                .as_deref()
-                .is_some_and(crate::ui::widgets::cover::is_flow_id);
+            self.fed_by(mix.as_deref());
         }
         self.remote.player_asked(&command, &self.playback);
         Task::perform(self.backend.player(command), Message::Done)
@@ -1350,6 +1348,10 @@ impl App {
                 let task = self.on_player(event);
                 self.update_desktop();
                 task
+            }
+            BackendEvent::Resumed { mix, heard_ms } => {
+                self.on_resumed(mix, heard_ms);
+                Task::none()
             }
             BackendEvent::Downloads(downloads) => self.on_downloads(downloads),
             BackendEvent::Online(online) => self.on_online(online),
