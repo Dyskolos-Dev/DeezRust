@@ -5,6 +5,7 @@
 //! as a PNG there, to look at the UI without clicking through it; with
 //! `DEEZRUST_SNAPSHOTS_ONLY=dark-fr-home,settings` too, only the screens whose name holds one of
 //! these (a PNG takes a renderer of its own: the whole set takes long).
+mod queue;
 mod remote;
 
 use super::*;

@@ -6,6 +6,7 @@ pub mod controls;
 pub mod cover;
 pub mod header;
 pub mod icons;
+pub mod reorder;
 pub mod skeleton;
 pub mod toast;
 pub mod track_row;

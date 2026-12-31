@@ -83,6 +83,14 @@ struct PlayingMix {
     generation: u64,
 }
 
+/// What the user cleared from the mix playing, which must not bring it back at once.
+#[derive(Default)]
+struct Cleared {
+    /// Of which play of a mix.
+    generation: u64,
+    tracks: Vec<Track>,
+}
+
 struct Shared {
     session: RwLock<Option<Session>>,
     /// The ARL to open a session with once there is a network.
@@ -97,6 +105,7 @@ struct Shared {
     online: AtomicBool,
     /// The last generation given, and the mix playing.
     mix: Mutex<(u64, Option<PlayingMix>)>,
+    cleared: Mutex<Cleared>,
     /// More tracks of the mix are being fetched.
     extending: AtomicBool,
     /// Why tracks could not be opened, in the user's words.
@@ -441,6 +450,32 @@ impl Shared {
         mix.1 = id.map(|id| PlayingMix { id, generation });
     }
 
+    /// What comes after the current track of `queue` is about to be cleared.
+    fn note_cleared(&self, queue: dz_player::QueueSnapshot) {
+        let Some(mix) = self.mix() else {
+            return;
+        };
+        let mut cleared = lock(&self.cleared);
+        if cleared.generation != mix.generation {
+            *cleared = Cleared {
+                generation: mix.generation,
+                tracks: Vec::new(),
+            };
+        }
+        let next = queue.current.map_or(0, |i| i + 1);
+        cleared.tracks.extend(queue.tracks.into_iter().skip(next));
+    }
+
+    /// What was cleared from this play of a mix.
+    fn cleared(&self, mix: &PlayingMix) -> Vec<Track> {
+        let cleared = lock(&self.cleared);
+        if cleared.generation == mix.generation {
+            cleared.tracks.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     fn note_failure(&self, id: Id, text: String) {
         lock(&self.failures).insert(id, text);
     }
@@ -543,6 +578,7 @@ impl DeezerBackend {
             events: broadcast::channel(512).0,
             online: AtomicBool::new(true),
             mix: Mutex::new((0, None)),
+            cleared: Mutex::default(),
             extending: AtomicBool::new(false),
             failures: Mutex::new(HashMap::new()),
             qualities: Mutex::new(HashMap::new()),
@@ -635,6 +671,11 @@ impl DeezerBackend {
             }
             PlayerCommand::JumpTo(index) => self.player.play_index(index),
             PlayerCommand::RemoveFromQueue(index) => self.player.remove(index),
+            PlayerCommand::MoveInQueue { from, to } => self.player.move_track(from, to),
+            PlayerCommand::ClearUpcoming => {
+                self.shared.note_cleared(self.player.status().queue);
+                self.player.clear_upcoming();
+            }
             PlayerCommand::SetOutputDevice(name) => {
                 let mut settings = self.settings_mut();
                 // The settings often brought it already.

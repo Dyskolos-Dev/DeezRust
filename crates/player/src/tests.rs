@@ -8,6 +8,7 @@ use crate::{
 use crossbeam_channel::Receiver;
 use dz_core::model::Track;
 use dz_core::settings::Audio;
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -18,6 +19,9 @@ const BROKEN: u64 = 99;
 
 /// Generated tracks by id: (sample rate, mono samples).
 struct Library(HashMap<u64, (u32, Vec<f32>)>);
+
+/// The ids of the tracks opened so far, in order.
+type Opened = Arc<Mutex<Vec<u64>>>;
 
 impl Library {
     fn new() -> Self {
@@ -36,13 +40,14 @@ impl Library {
         self
     }
 
-    fn provider(self) -> Arc<dyn crate::SourceProvider> {
+    fn provider(self, opened: Opened) -> Arc<dyn crate::SourceProvider> {
         let files: HashMap<u64, (u32, Vec<u8>)> = self
             .0
             .into_iter()
             .map(|(id, (rate, pcm))| (id, (rate, wav_bytes(&pcm, rate, 1))))
             .collect();
         Arc::new(move |track: &Track| -> Result<MediaSource, SourceError> {
+            opened.lock().push(track.id);
             if track.id == BROKEN {
                 return Ok(MediaSource::new(Cursor::new(vec![0u8; 1000])));
             }
@@ -70,15 +75,66 @@ fn settings() -> Audio {
 }
 
 fn player(lib: Library, audio: Audio, speed: f32) -> (Player, Receiver<PlayerEvent>, NullCapture) {
+    let (player, events, capture, _) = recorded_player(lib, audio, speed);
+    (player, events, capture)
+}
+
+fn recorded_player(
+    lib: Library,
+    audio: Audio,
+    speed: f32,
+) -> (Player, Receiver<PlayerEvent>, NullCapture, Opened) {
     let capture = NullCapture::new();
     let output = OutputKind::Null(NullOutput {
         sample_rate: RATE,
         speed,
         capture: Some(capture.clone()),
     });
-    let player = Player::with_output(lib.provider(), audio, output).unwrap();
+    let opened = Opened::default();
+    let provider = lib.provider(opened.clone());
+    let player = Player::with_output(provider, audio, output).unwrap();
     let events = player.subscribe();
-    (player, events, capture)
+    (player, events, capture, opened)
+}
+
+/// Tracks 1 to `n`, each of a constant level of its own: the audio tells which one it is.
+fn levels(n: u64, secs: f32) -> (Library, Vec<Track>) {
+    let lib = (1..=n).fold(Library::new(), |lib, id| lib.dc(id, id as f32 / 10.0, secs));
+    (lib, (1..=n).map(track).collect())
+}
+
+/// Which tracks of [`levels`] were heard, in order (silence, as around a pause, left out).
+fn heard(capture: &NullCapture) -> Vec<u64> {
+    let mut ids: Vec<u64> = capture
+        .samples()
+        .iter()
+        .map(|s| (s * 10.0).round() as u64)
+        .filter(|id| *id > 0)
+        .collect();
+    ids.dedup();
+    ids
+}
+
+fn wait_opened(opened: &Opened, id: u64) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !opened.lock().contains(&id) {
+        assert!(Instant::now() < deadline, "track {id} was never opened");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The tracks that started, until playback stops.
+fn started_until_the_stop(rx: &Receiver<PlayerEvent>) -> Vec<u64> {
+    let mut started = Vec::new();
+    wait_for(rx, 30, "the stop", |e| {
+        match e {
+            PlayerEvent::TrackChanged { track: Some(t), .. } => started.push(t.id),
+            PlayerEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+        matches!(e, PlayerEvent::StateChanged(PlaybackState::Stopped))
+    });
+    started
 }
 
 /// Waits for an event matching `pred`, returning it; panics after `secs`.
@@ -395,4 +451,121 @@ fn queue_commands_and_volume_events() {
     wait_for(&rx, 5, "no track", |e| {
         matches!(e, PlayerEvent::TrackChanged { track: None, .. })
     });
+}
+
+#[test]
+fn a_prepared_track_that_is_no_longer_next_is_not_heard() {
+    for crossfade_secs in [0.0, 0.3] {
+        let (lib, tracks) = levels(3, 3.0);
+        let audio = Audio {
+            crossfade_secs,
+            ..settings()
+        };
+        let (player, rx, capture, opened) = recorded_player(lib, audio, 1.0);
+        player.set_queue(tracks, 0);
+        wait_opened(&opened, 2);
+        // Held, so that the computer's speed does not matter.
+        player.pause();
+        player.move_track(2, 1);
+        // Out of range, or nowhere: ignored.
+        player.move_track(1, 3);
+        player.move_track(7, 0);
+        player.move_track(1, 1);
+        player.play();
+        wait_opened(&opened, 3);
+        player.clear_upcoming();
+        player.append(vec![track(3)]);
+        assert_eq!(started_until_the_stop(&rx), [1, 3]);
+        let samples = capture.samples();
+        if crossfade_secs == 0.0 {
+            // Neither the second track, nor a gap, nor track 1 again.
+            assert_eq!(heard(&capture), [1, 3]);
+            assert_eq!(capture.frames(), 2 * 144_000);
+        }
+        assert_eq!(player.status().queue.tracks.len(), 2);
+        // The start is track 1 alone, the end track 3 alone.
+        assert_eq!(heard(&capture).first(), Some(&1));
+        assert!((samples[samples.len() - 1] - 0.3).abs() < 0.01);
+    }
+}
+
+#[test]
+fn moves_during_a_crossfade_cut_nothing() {
+    let (lib, tracks) = levels(4, 1.5);
+    let audio = Audio {
+        crossfade_secs: 0.4,
+        ..settings()
+    };
+    let (player, rx, capture) = player(lib, audio, 2.0);
+    player.set_queue(tracks, 0);
+    // The queue moves on as the fade starts.
+    wait_for(
+        &rx,
+        20,
+        "the crossfade",
+        |e| matches!(e, PlayerEvent::QueueChanged(q) if q.current == Some(1)),
+    );
+    player.pause();
+    player.move_track(3, 2); // 4 plays next
+    player.move_track(0, 3); // the one fading out comes back at the end
+    player.move_track(0, 1); // the one fading in moves itself...
+    player.move_track(1, 0); // ...and back
+    player.play();
+    assert_eq!(started_until_the_stop(&rx), [2, 4, 3, 1]);
+    let ids: Vec<u64> = player.status().queue.tracks.iter().map(|t| t.id).collect();
+    assert_eq!(ids, [2, 4, 3, 1]);
+    // Five tracks with at most four whole crossfades: nothing was cut, nor played again.
+    let (whole, fade) = (5 * 72_000, 4 * 19_200);
+    let frames = capture.frames();
+    assert!((whole - fade - 256..=whole).contains(&frames), "{frames}");
+}
+
+#[test]
+fn clearing_what_comes_next_lets_the_track_end() {
+    let (lib, tracks) = levels(3, 2.0);
+    let (player, rx, capture, opened) = recorded_player(lib, settings(), 1.0);
+    player.set_queue(tracks, 0);
+    wait_opened(&opened, 2);
+    player.clear_upcoming();
+    wait_for(&rx, 10, "the end of the queue", |e| {
+        matches!(e, PlayerEvent::EndOfQueue)
+    });
+    wait_for(&rx, 20, "the stop", is_state(PlaybackState::Stopped));
+    assert_eq!(heard(&capture), [1]);
+    assert_eq!(capture.frames(), 96_000, "whole, once");
+}
+
+#[test]
+fn a_track_moved_after_the_last_one_follows_it() {
+    // So slow that the end of track 2 is still being heard when the queue has run out.
+    let (lib, tracks) = levels(2, 0.1);
+    let (slow, rx, _capture) = player(lib, settings(), 0.03);
+    slow.set_queue(tracks, 1);
+    wait_for(&rx, 10, "track 2", track_changed_to(2));
+    std::thread::sleep(Duration::from_millis(200));
+    slow.move_track(0, 1);
+    let mut stopped = false;
+    wait_for(&rx, 30, "track 1", |e| {
+        stopped |= matches!(e, PlayerEvent::StateChanged(PlaybackState::Stopped));
+        track_changed_to(1)(e)
+    });
+    assert!(!stopped, "the music goes on");
+
+    // Once it has stopped, moving does not start it again; playing goes on from there.
+    let (lib, tracks) = levels(2, 0.3);
+    let (player, rx, _capture) = player(lib, settings(), 6.0);
+    player.set_queue(tracks, 1);
+    wait_for(&rx, 10, "playing", is_state(PlaybackState::Playing));
+    wait_for(&rx, 10, "the stop", is_state(PlaybackState::Stopped));
+    player.move_track(0, 1);
+    wait_for(
+        &rx,
+        5,
+        "the move",
+        |e| matches!(e, PlayerEvent::QueueChanged(q) if q.current == Some(0)),
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(player.status().state, PlaybackState::Stopped);
+    player.play();
+    wait_for(&rx, 10, "track 1", track_changed_to(1));
 }

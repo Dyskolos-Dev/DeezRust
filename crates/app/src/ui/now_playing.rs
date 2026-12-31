@@ -7,19 +7,18 @@
 //! It is always dark: it sits on the darkened cover, in the colours of the theme when the theme
 //! is dark, of Sombre otherwise ([`Pal::stage`]). While it opens or closes, every colour is seen through how far along it is ([`Pal::faded`]); the controls fade
 //! the same way once the mouse rests.
-use crate::app::TrackSource;
 use crate::app::{App, Ctx, Element, FsMsg, FsView, FullScreen, Layer, Loadable, Message};
 use crate::backend::{is_episode, PlayerCommand, RepeatMode};
-use crate::pages::notice;
+use crate::pages::{notice, queue};
 use crate::route::Route;
 use crate::ui::player_bar::{seek_bar, volume};
 use crate::ui::shell::device_picker;
 use crate::ui::style;
-use crate::ui::theme::{alpha, mix, radius, size, space, Pal, BLACK, BOLD, SEMIBOLD};
+use crate::ui::theme::{alpha, mix, size, space, Pal, BLACK, BOLD, SEMIBOLD};
 use crate::ui::widgets::buttons::{artist_links, heart, icon_button_tip, link};
 use crate::ui::widgets::cover::art_faded;
 use crate::ui::widgets::icons::{icon, solid, Icon, Solid};
-use crate::ui::widgets::{ellipsize, format_time, skeleton};
+use crate::ui::widgets::{ellipsize, skeleton};
 use dz_core::{LyricLine, Track};
 use iced::widget::{
     button, column, container, float, image, mouse_area, responsive, row, scrollable, space as gap,
@@ -111,9 +110,12 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, fs: &'a FullScreen) -> Element<'a> {
     let centre =
         responsive(move |room: Size| centre(app, &info, &ctl, fs, room, rise, shown, interactive));
     let mut layers = vec![backdrop(stage, fs, shown, animations), centre.into()];
-    if interactive {
-        layers.push(column![top_bar(app, &ctl, fs), gap().height(Length::Fill)].into());
-    }
+    // Always a layer: "up next" keeps its place, and so its scroll, when the controls go.
+    layers.push(if interactive {
+        column![top_bar(app, &ctl, fs), gap().height(Length::Fill)].into()
+    } else {
+        gap().into()
+    });
     let slid = fs.up_next_shown(animations);
     let panel_controls = fs.up_next_controls(animations);
     if slid > 0.0 && panel_controls > 0.0 {
@@ -721,16 +723,27 @@ fn controls<'a>(app: &'a App, cx: &Ctx<'a>, fs: &FullScreen, width: f32) -> Elem
     .into()
 }
 
-/// "Up next", over the right of the window: the tracks after the current one, a click plays
-/// one. `slid` is how far it came in from the right, 0 to 1.
+/// "Up next", over the right of the window: the tracks after the current one, as in the queue
+/// panel. `slid` is how far it came in from the right, 0 to 1.
 fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32, slid: f32) -> Element<'a> {
     let pal = cx.pal;
+    let clear = queue::clear(app, cx);
+    let end = clear.is_none().then(|| {
+        container(
+            text(cx.t("fullscreen.end"))
+                .size(size::BODY)
+                .color(pal.muted),
+        )
+        .padding([space::M, space::S])
+        .into()
+    });
     let header = row![
         text(cx.t("queue.next"))
             .size(size::H3)
             .font(BOLD)
             .color(pal.text)
             .width(Length::Fill),
+        clear,
         icon_button_tip(
             cx,
             Icon::X,
@@ -747,66 +760,17 @@ fn up_next<'a>(app: &'a App, cx: &Ctx<'a>, opacity: f32, slid: f32) -> Element<'
         bottom: space::S,
         left: space::L,
     });
-    let mut list = Column::new().spacing(space::XXS);
-    let mut listed = 0;
-    for (index, track) in app.up_next(UP_NEXT) {
-        listed += 1;
-        let entry = row![
-            art_faded(cx, &track.album.cover, 44.0, radius::S, opacity),
-            column![
-                text(ellipsize(&track.title, 28))
-                    .size(size::BODY)
-                    .font(SEMIBOLD)
-                    .color(pal.text)
-                    .wrapping(text::Wrapping::None),
-                text(ellipsize(&track.artist_names(), 32))
-                    .size(size::SMALL)
-                    .color(pal.muted)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(space::XXS)
-            .width(Length::Fill),
-            text(format_time(u64::from(track.duration_secs) * 1000))
-                .size(size::SMALL)
-                .color(pal.muted),
-        ]
-        .spacing(space::M)
-        .align_y(Alignment::Center);
-        list = list.push(
-            button(entry)
-                .width(Length::Fill)
-                .padding([space::XS + 1.0, space::S])
-                .style(style::glass_row(pal))
-                .on_press(Message::PlayFrom(TrackSource::Queue, index)),
-        );
-    }
-    if listed == 0 {
-        list = list.push(
-            container(
-                text(cx.t("fullscreen.end"))
-                    .size(size::BODY)
-                    .color(pal.muted),
-            )
-            .padding([space::M, space::S]),
-        );
-    }
-    let start = app.playback.index.map_or(0, |i| i + 1);
-    let more = app.playback.queue.len().saturating_sub(start + listed);
-    if more > 0 {
-        let more = cx.i18n.tf("queue.more", &[("n", &more.to_string())]);
-        list = list.push(
-            container(text(more).size(size::SMALL).color(pal.faint)).padding([space::S, space::S]),
-        );
-    }
-    let body = scrollable(container(list).padding(Padding {
-        top: 0.0,
-        right: space::M,
-        bottom: space::M,
-        left: space::S,
-    }))
-    .direction(style::slim())
-    .height(Length::Fill)
-    .style(style::scroll_quiet(pal));
+    let look = queue::Look {
+        glass: Some(opacity),
+        shown: UP_NEXT,
+        padding: Padding {
+            top: 0.0,
+            right: space::M,
+            bottom: space::M,
+            left: space::S,
+        },
+    };
+    let body = queue::upcoming(app, cx, end.into_iter().collect(), look);
     let a = pal.text.a;
     let surface = gradient::Linear::new(Radians(std::f32::consts::PI))
         .add_stop(0.0, alpha(pal.surface, 0.86 * a))

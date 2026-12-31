@@ -241,6 +241,53 @@ async fn one_play_of_a_mix_is_not_another() {
     assert_eq!(shared.mix(), None);
 }
 
+#[tokio::test]
+async fn what_is_cleared_from_a_mix_is_remembered_for_that_play_only() {
+    let f = backend();
+    let shared = &f.backend.shared;
+    let queue = |ids: &[Id], current| dz_player::QueueSnapshot {
+        tracks: ids.iter().map(|id| track(*id)).collect(),
+        current,
+        ..Default::default()
+    };
+    let ids = |tracks: Vec<Track>| tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    // Not a mix: nothing fills the queue again.
+    shared.note_cleared(queue(&[1, 2], Some(0)));
+    shared.set_mix(Some("flow".into()));
+    let mix = shared.mix().unwrap();
+    assert!(shared.cleared(&mix).is_empty());
+    shared.note_cleared(queue(&[1, 2, 3], Some(0)));
+    shared.note_cleared(queue(&[1, 4], Some(0)));
+    assert_eq!(ids(shared.cleared(&mix)), [2, 3, 4]);
+    shared.set_mix(Some("flow".into()));
+    let again = shared.mix().unwrap();
+    assert!(shared.cleared(&again).is_empty());
+    shared.note_cleared(queue(&[5], None));
+    assert_eq!(ids(shared.cleared(&again)), [5]);
+}
+
+#[tokio::test]
+async fn the_queue_can_be_put_in_another_order() {
+    let f = backend();
+    let b = &f.backend;
+    let mut events = b.events();
+    // Nothing plays: without a session, no track opens here.
+    b.player.append((1..=4).map(track).collect());
+    b.player(PlayerCommand::MoveInQueue { from: 3, to: 0 })
+        .await
+        .unwrap();
+    b.player(PlayerCommand::ClearUpcoming).await.unwrap();
+    for expected in [vec![1, 2, 3, 4], vec![4, 1, 2, 3], vec![]] {
+        wait_for(&mut events, |e| match e {
+            BackendEvent::Player(PlayerEvent::Queue { tracks, .. }) => {
+                (tracks.iter().map(|t| t.id).collect::<Vec<_>>() == expected).then_some(())
+            }
+            _ => None,
+        })
+        .await;
+    }
+}
+
 #[test]
 fn flow_leads_the_home_page_once() {
     let i18n = I18n::new(Lang::En);
