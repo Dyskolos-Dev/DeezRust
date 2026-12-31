@@ -231,6 +231,8 @@ pub struct Store {
     copy: PathBuf,
     /// The file could not be read: it is not written over.
     sealed: bool,
+    /// The last save did not reach the disk whole: it is to do again.
+    unsaved: bool,
     /// The server is gone: another one may own the file already.
     pub closed: bool,
 }
@@ -243,6 +245,7 @@ impl Store {
             path,
             copy,
             sealed: false,
+            unsaved: false,
             closed: false,
         };
         let mut main = look(&store.path);
@@ -304,6 +307,10 @@ impl Store {
         self.sealed
     }
 
+    pub fn is_unsaved(&self) -> bool {
+        self.unsaved
+    }
+
     /// Looks at the file again, if it could not be read: `file` with what it holds, if it can now.
     pub fn retry(&mut self, file: &File) -> Option<File> {
         if !self.sealed || self.closed {
@@ -327,8 +334,8 @@ impl Store {
         }
     }
 
-    /// Writes the copy, then the file. A failure is only logged: the phones paired now keep
-    /// working until DeezRust closes.
+    /// Writes the copy, then the file. After a failure the phones paired now keep working, and the
+    /// server saves again until it is done.
     pub fn write(&mut self, file: &mut File) {
         if self.closed {
             return;
@@ -345,10 +352,14 @@ impl Store {
                 return;
             }
         };
+        let known = std::mem::take(&mut self.unsaved);
         let paths = [Some(&self.copy), (!self.sealed).then_some(&self.path)];
         for path in paths.into_iter().flatten() {
             if let Err(error) = write_private(path, &bytes) {
-                tracing::warn!(%error, "the paired phones could not be saved");
+                self.unsaved = true;
+                if !known {
+                    tracing::warn!(%error, "the paired phones could not be saved");
+                }
             }
         }
     }
@@ -603,6 +614,29 @@ mod tests {
             hello(&devices, "someone", PROOF),
             Greeting::Unknown
         ));
+    }
+
+    /// A full disk, or a folder that is held for longer than a moment.
+    #[test]
+    fn a_save_that_failed_is_done_again() {
+        let place = place();
+        let devices = Devices::load(place.file.clone());
+        let (first, _) = pair(&devices, None);
+        lock(&place.file);
+        lock(&place.copy);
+        let (home, proof) = pair(&devices, Some(Purpose::Home(first)));
+        assert!(!devices.recover());
+
+        std::fs::remove_dir_all(&place.file).unwrap();
+        std::fs::remove_dir_all(&place.copy).unwrap();
+        assert!(devices.recover());
+        assert_eq!(read(&place.file), read(&place.copy));
+        // Killed here: nothing is written on the way out.
+        assert!(is_in(&Devices::load(place.file.clone()), &home, &proof));
+        // And nothing is written without a reason.
+        let written = read(&place.file);
+        assert!(devices.recover());
+        assert_eq!(read(&place.file), written);
     }
 
     /// The same, when DeezRust is closed before the file can be read.
