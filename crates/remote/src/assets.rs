@@ -24,6 +24,7 @@ macro_rules! asset {
 
 const JS: &str = "text/javascript; charset=utf-8";
 const FONT: &str = "font/woff2";
+const TEXT: &str = "text/plain; charset=utf-8";
 
 const ASSETS: &[Asset] = &[
     asset!("/", "index.html", "text/html; charset=utf-8"),
@@ -61,6 +62,9 @@ const ASSETS: &[Asset] = &[
     ),
     asset!("/fonts/inter-bold.woff2", "fonts/inter-bold.woff2", FONT),
     asset!("/fonts/inter-black.woff2", "fonts/inter-black.woff2", FONT),
+    // Their licences ask to come with every copy: in the program, and for who gets the page.
+    asset!("/licenses/inter.txt", "licenses/inter.txt", TEXT),
+    asset!("/licenses/lucide.txt", "licenses/lucide.txt", TEXT),
 ];
 
 /// Tells one version of the web app from another.
