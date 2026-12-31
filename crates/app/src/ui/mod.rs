@@ -5,6 +5,7 @@ pub mod command_palette;
 pub mod dialog;
 pub mod mini;
 pub mod now_playing;
+pub mod pairing;
 pub mod palette;
 pub mod player_bar;
 pub mod shell;

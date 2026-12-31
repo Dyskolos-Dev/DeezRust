@@ -22,6 +22,12 @@ fn loaded(l: Loaded) -> Message {
 
 impl App {
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.sync_remote();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::WindowOpened(id) if Some(id) == self.main_window => self.main_opened(id),
             Message::WindowOpened(_) => Task::none(),
@@ -561,6 +567,7 @@ impl App {
             Message::SettingsFileRead(Some(read)) => self.import_settings(read),
 
             Message::Stats(msg) => self.on_stats(msg),
+            Message::Remote(msg) => self.on_remote(msg),
         }
     }
 
@@ -1013,8 +1020,12 @@ impl App {
                 self.settings.audio.output_device.clone(),
             )));
         }
+        if self.settings.remote != before.remote {
+            tasks.push(self.apply_remote());
+        }
         if self.settings.language != before.language {
             self.i18n = I18n::new(Lang::resolve(self.settings.language));
+            self.remote_language();
             // Section titles come from the backend in the account's language: refetch them.
             self.home = Loadable::Loading;
             self.explore = Loadable::Loading;
@@ -1139,6 +1150,7 @@ impl App {
         self.dialog = None;
         self.favourite_ids.clear();
         self.own_playlists.clear();
+        self.remote.signed_out();
     }
 
     pub(super) fn logged_in(&mut self, user: User) -> Task<Message> {
@@ -1391,7 +1403,10 @@ impl App {
                 self.follow_lyrics()
             }
             PlayerEvent::Queue { tracks, index } => {
-                self.playback.queue = tracks;
+                if self.playback.queue != tracks {
+                    self.playback.queue = tracks;
+                    self.remote.queue_changed();
+                }
                 self.playback.index = index;
                 Task::none()
             }

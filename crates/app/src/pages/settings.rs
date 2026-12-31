@@ -2,6 +2,7 @@
 //! section, "À propos".
 mod about;
 mod look;
+mod phone;
 mod privacy;
 mod sections;
 
@@ -10,7 +11,7 @@ use crate::pages::{padded, page_title};
 use crate::ui::style;
 use crate::ui::theme::{size, space};
 use dz_core::settings::{
-    AppIcon, Appearance, Language, StartPage, ThemePreset, UpdateChannel, WindowBackdrop,
+    AppIcon, Appearance, Language, Remote, StartPage, ThemePreset, UpdateChannel, WindowBackdrop,
 };
 use dz_core::{AudioQuality, Settings};
 use iced::widget::{button, column, row, text};
@@ -24,19 +25,21 @@ pub enum SettingsSection {
     Downloads,
     Updates,
     System,
+    Phone,
     Language,
     Account,
     Privacy,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 9] = [
+    pub const ALL: [SettingsSection; 10] = [
         SettingsSection::Appearance,
         SettingsSection::Audio,
         SettingsSection::Discord,
         SettingsSection::Downloads,
         SettingsSection::Updates,
         SettingsSection::System,
+        SettingsSection::Phone,
         SettingsSection::Language,
         SettingsSection::Account,
         SettingsSection::Privacy,
@@ -50,6 +53,7 @@ impl SettingsSection {
             SettingsSection::Downloads => cx.t("settings.downloads"),
             SettingsSection::Updates => cx.t("settings.updates"),
             SettingsSection::System => cx.t("settings.system"),
+            SettingsSection::Phone => cx.t("settings.phone"),
             SettingsSection::Language => cx.t("settings.language"),
             SettingsSection::Account => cx.t("settings.account"),
             SettingsSection::Privacy => cx.t("settings.privacy"),
@@ -106,6 +110,10 @@ pub enum SettingsMsg {
     Language(Language),
 
     RecordStats(bool),
+
+    /// DeezRust can be controlled from a phone.
+    RemoteEnabled(bool),
+    RemotePort(u16),
 }
 
 /// Equalizer presets; their id is what `Equalizer.preset` stores.
@@ -262,6 +270,12 @@ pub fn apply(s: &mut Settings, msg: SettingsMsg) {
         SettingsMsg::Language(l) => s.language = l,
 
         SettingsMsg::RecordStats(on) => s.privacy.record_stats = on,
+
+        SettingsMsg::RemoteEnabled(on) => s.remote.enabled = on,
+        SettingsMsg::RemotePort(port) => {
+            let range = Remote::PORTS;
+            s.remote.port = port.clamp(*range.start(), *range.end());
+        }
     }
 }
 
@@ -283,6 +297,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         SettingsSection::Downloads => sections::downloads(app, cx),
         SettingsSection::Updates => sections::updates(app, cx),
         SettingsSection::System => sections::system(app, cx),
+        SettingsSection::Phone => phone::view(app, cx),
         SettingsSection::Language => sections::language(app, cx),
         SettingsSection::Account => sections::account(app, cx),
         SettingsSection::Privacy => privacy::view(app, cx),

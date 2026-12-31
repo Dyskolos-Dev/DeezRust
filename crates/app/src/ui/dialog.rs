@@ -1,7 +1,9 @@
 //! Dialogs over the main window: pick a playlist, name one, confirm its removal, read what an
-//! update brings, confirm putting the look back as it was.
+//! update brings, confirm putting the look back as it was, pair a phone (in
+//! [`crate::ui::pairing`]).
 use crate::app::{App, Ctx, Element, Message, TrackSource};
 use crate::backend::BackendResult;
+use crate::ui::pairing;
 use crate::ui::style;
 use crate::ui::theme::{radius, size, space, BOLD, SEMIBOLD};
 use crate::ui::widgets::buttons::{danger, icon_button, primary, secondary};
@@ -40,6 +42,8 @@ pub enum Dialog {
     ResetLook,
     /// Forget every listening statistic?
     ClearStats,
+    /// Pair a phone, or turn the remote on first.
+    Phone,
 }
 
 /// What happens to the user's playlists.
@@ -91,6 +95,11 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
         Dialog::Delete { title, busy, .. } => (cx.t("playlist.delete"), delete(cx, title, *busy)),
         Dialog::ResetLook => (cx.t("settings.reset_look"), reset_look(cx)),
         Dialog::ClearStats => (cx.t("settings.privacy.clear"), clear_stats(cx)),
+        Dialog::Phone => (cx.t("remote.title"), pairing::view(app, cx)),
+    };
+    let width = match dialog {
+        Dialog::Phone => pairing::width(app),
+        _ => WIDTH,
     };
     let head = row![
         text(title).size(size::H3).font(BOLD).width(Length::Fill),
@@ -98,7 +107,7 @@ pub fn view<'a>(app: &'a App, cx: &Ctx<'a>, dialog: &'a Dialog) -> Element<'a> {
     ]
     .align_y(Alignment::Center);
     let card = container(column![head, body].spacing(space::L))
-        .width(WIDTH)
+        .width(width)
         .padding(space::XL)
         .style(style::elevated(pal));
     opaque(

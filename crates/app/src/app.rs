@@ -2,11 +2,13 @@
 //! concerns the windows, the desktop, the network and updates in [`system`], the window layouts
 //! in [`crate::ui::shell`] and [`crate::ui::mini`].
 mod now_playing;
+pub mod remote;
 mod sort;
 mod system;
 mod update;
 
 pub use now_playing::{FsMsg, FsView, FullScreen, Layer};
+pub use remote::RemoteMsg;
 pub use sort::{SortList, Sortable};
 pub use update::item_picture;
 
@@ -437,6 +439,8 @@ pub enum Message {
 
     /// The listening statistics and their page.
     Stats(StatsMsg),
+    /// DeezRust controlled from a phone.
+    Remote(RemoteMsg),
 }
 
 pub struct App {
@@ -534,6 +538,8 @@ pub struct App {
     pub flow_queue: bool,
     /// How far Flow's waves have drifted, in seconds (see [`crate::ui::brand::flow_drift`]).
     pub flow_drift: f32,
+    /// DeezRust controlled from a phone.
+    pub remote: remote::Remote,
 }
 
 /// What views need besides their data: colours, strings, images and a few flags.
@@ -586,6 +592,7 @@ impl App {
             backend,
             persist,
             accent_input: settings.appearance.accent.clone(),
+            remote: remote::Remote::new(&settings.remote),
             i18n: I18n::new(Lang::resolve(settings.language)),
             settings,
             settings_dirty: None,
@@ -678,9 +685,10 @@ impl App {
             Message::Loaded(Box::new(Loaded::Devices(r)))
         });
         let system_theme = iced::system::theme().map(Message::SystemTheme);
+        let remote = app.apply_remote();
         (
             app,
-            Task::batch([open, desktop, restore, apply, devices, system_theme]),
+            Task::batch([open, desktop, restore, apply, devices, system_theme, remote]),
         )
     }
 
@@ -704,12 +712,15 @@ impl App {
     /// The accent: the current cover's colour when the dynamic accent is on and known, the
     /// chosen one otherwise.
     pub fn accent(&self) -> Color {
-        let chosen =
-            theme::parse_hex(&self.settings.appearance.accent).unwrap_or(theme::DEFAULT_ACCENT);
+        let chosen = self.chosen_accent();
         if !self.settings.appearance.dynamic_accent {
             return chosen;
         }
         self.dynamic_accent.color(self.preset(), chosen)
+    }
+
+    fn chosen_accent(&self) -> Color {
+        theme::parse_hex(&self.settings.appearance.accent).unwrap_or(theme::DEFAULT_ACCENT)
     }
 
     pub fn pal(&self) -> Pal {
@@ -833,6 +844,8 @@ impl App {
         if matches!(self.session, Session::Unreachable(_)) {
             subs.push(time::every(RETRY_SESSION).map(|_| Message::RetrySession));
         }
+        let pairing = matches!(self.dialog, Some(Dialog::Phone));
+        subs.extend(self.remote.subscriptions(pairing));
         Subscription::batch(subs)
     }
 
