@@ -1416,6 +1416,7 @@ impl App {
             }
             PlayerEvent::Shuffle(on) => {
                 self.playback.shuffle = on;
+                self.remote.shuffle_told();
                 Task::none()
             }
             PlayerEvent::Repeat(mode) => {

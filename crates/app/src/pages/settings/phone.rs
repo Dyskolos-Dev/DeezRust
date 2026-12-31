@@ -14,16 +14,23 @@ use crate::ui::widgets::ellipsize;
 use crate::ui::widgets::icons::{icon, Icon};
 use dz_core::settings::Remote;
 use dz_remote::Device;
-use iced::widget::{column, container, row, text, text_input};
+use iced::widget::{column, container, row, space as gap, text, text_input};
 use iced::{Alignment, Length};
+
+pub const PORT_INPUT: &str = "remote-port";
 
 pub fn view<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let on = app.remote.status == Status::On;
     let mut groups = vec![group(cx, cx.t("remote.title"), main(app, cx))];
+    let help = group(cx, cx.t("settings.phone.help"), help(app, cx));
     if on {
         groups.push(group(cx, cx.t("settings.phone.devices"), devices(app, cx)));
+        // Without a phone yet, the help is what matters.
+        let first = app.remote.devices.is_empty();
+        groups.insert(if first { 1 } else { 2 }, help);
+    } else {
+        groups.push(help);
     }
-    groups.push(group(cx, cx.t("settings.phone.help"), help(cx)));
     stack(groups)
 }
 
@@ -129,29 +136,30 @@ fn seen(i18n: I18n, last: u64, now: u64) -> String {
 fn port<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
     let pal = cx.pal;
     let now = app.settings.remote.port;
-    let typed = app.remote.typed_port();
-    let submit = typed
-        .filter(|port| *port != now)
-        .map(|_| Message::Remote(RemoteMsg::SubmitPort));
+    let submit = Message::Remote(RemoteMsg::SubmitPort);
     let field = text_input("", &app.remote.port_input)
+        .id(PORT_INPUT)
         .on_input(|text| Message::Remote(RemoteMsg::PortInput(text)))
-        .on_submit_maybe(submit.clone())
+        .on_submit(submit.clone())
         .padding([space::S, space::M])
         .size(size::BODY)
         .width(84)
         .style(style::field(pal));
-    let original = (now != Remote::DEFAULT_PORT && submit.is_none()).then(|| {
+    // Before the field and never missing: the field keeps its place, and with it what is typed.
+    let button: Element<'a> = if app.remote.port_input != now.to_string() {
+        secondary(pal, None, cx.t("settings.phone.port_button"), Some(submit)).into()
+    } else if now != Remote::DEFAULT_PORT {
         secondary(
             pal,
             None,
             cx.t("settings.phone.default_port"),
             Some(s(SettingsMsg::RemotePort(Remote::DEFAULT_PORT))),
         )
-    });
-    let apply = submit
-        .is_some()
-        .then(|| secondary(pal, None, cx.t("settings.phone.port_button"), submit));
-    let control = row![original, field, apply]
+        .into()
+    } else {
+        gap().into()
+    };
+    let control = row![button, field]
         .spacing(space::S)
         .align_y(Alignment::Center);
     let setting = setting_row(
@@ -160,24 +168,26 @@ fn port<'a>(app: &'a App, cx: &Ctx<'a>) -> Element<'a> {
         Some(cx.t("settings.phone.port_desc")),
         control,
     );
-    let wrong = typed.is_none().then(|| {
+    let wrong = app.remote.port_wrong.then(|| {
         let (min, max) = (Remote::PORTS.start(), Remote::PORTS.end());
         let range = [("min", &*min.to_string()), ("max", &*max.to_string())];
-        text(cx.i18n.tf("settings.phone.port_wrong", &range))
+        let words = text(cx.i18n.tf("settings.phone.port_wrong", &range))
             .size(size::SMALL + 0.5)
-            .color(pal.danger)
+            .color(pal.danger);
+        container(words).padding(iced::Padding::default().bottom(space::M))
     });
-    column![setting, wrong]
-        .padding(iced::Padding::default().bottom(if typed.is_none() { space::M } else { 0.0 }))
-        .into()
+    column![setting, wrong].into()
 }
 
-fn help<'a>(cx: &Ctx<'a>) -> Vec<Element<'a>> {
+fn help<'a>(app: &App, cx: &Ctx<'a>) -> Vec<Element<'a>> {
     let pal = cx.pal;
+    let port = app.settings.remote.port.to_string();
     let item = |glyph, title: &'static str, words: &[&'static str]| -> Element<'a> {
-        let words = words
-            .iter()
-            .map(|key| text(cx.t(key)).size(size::SMALL + 0.5).color(pal.muted));
+        let words = words.iter().map(|key| {
+            text(cx.i18n.tf(key, &[("port", &port)]))
+                .size(size::SMALL + 0.5)
+                .color(pal.muted)
+        });
         let title = text(cx.t(title)).size(size::BODY + 0.5).font(SEMIBOLD);
         row![
             icon(glyph, 20.0).color(pal.muted),

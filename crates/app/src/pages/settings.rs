@@ -15,6 +15,8 @@ use dz_core::settings::{
 };
 use dz_core::{AudioQuality, Settings};
 use iced::widget::{button, column, row, text};
+#[cfg(test)]
+pub use phone::PORT_INPUT;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

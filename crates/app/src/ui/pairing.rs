@@ -3,13 +3,13 @@ use crate::app::remote::{Invitation, Invite, Problem, Status};
 use crate::app::{App, Ctx, Element, Message, RemoteMsg};
 use crate::pages::settings::SettingsMsg;
 use crate::ui::style;
-use crate::ui::theme::{radius, size, space, SEMIBOLD};
+use crate::ui::theme::{alpha, radius, size, space, Pal, SEMIBOLD};
 use crate::ui::widgets::buttons::{icon_button_tip, link, primary, secondary};
 use crate::ui::widgets::format_time;
 use crate::ui::widgets::icons::{icon, Icon};
 use dz_remote::Address;
 use iced::widget::{column, container, pick_list, qr_code, row, text};
-use iced::{Alignment, Color, Length};
+use iced::{border, Alignment, Border, Color, Length};
 use std::fmt;
 
 const WIDTH: f32 = 460.0;
@@ -71,14 +71,29 @@ fn help<'a>(cx: &Ctx<'a>, label: &'a str) -> Element<'a> {
 /// The remote is off: what it is, and a button that turns it on.
 fn offer<'a>(cx: &Ctx<'a>) -> Element<'a> {
     let on = Message::Settings(SettingsMsg::RemoteEnabled(true));
+    let pal = cx.pal;
+    let picture = container(icon(Icon::Smartphone, 34.0).color(pal.accent))
+        .center(72)
+        .style(style::filled(alpha(pal.accent, 0.14), radius::L));
+    let what = row![
+        picture,
+        text(cx.t("remote.offer"))
+            .size(size::BODY + 0.5)
+            .width(Length::Fill)
+    ]
+    .spacing(space::L)
+    .align_y(Alignment::Center);
     let warning = row![
-        icon(Icon::ShieldCheck, 18.0).color(cx.pal.muted),
-        note(cx, cx.t("remote.offer_network")),
+        icon(Icon::ShieldCheck, 18.0).color(pal.muted),
+        text(cx.t("remote.offer_network"))
+            .size(size::SMALL + 0.5)
+            .color(pal.muted)
+            .width(Length::Fill),
     ]
     .spacing(space::M);
     column![
-        text(cx.t("remote.offer")).size(size::BODY),
-        warning,
+        what,
+        container(warning).padding(space::M).style(sunken(pal)),
         row![
             container(help(cx, cx.t("remote.more"))).width(Length::Fill),
             primary(
@@ -146,8 +161,21 @@ impl fmt::Display for Place {
     }
 }
 
+/// A box in the dialog, told from it in every theme.
+fn sunken(pal: Pal) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(pal.card.into()),
+        border: Border {
+            color: pal.border,
+            width: 1.0,
+            radius: radius::M.into(),
+        },
+        ..container::Style::default()
+    }
+}
+
 /// Dark on light in every theme: many phones do not read it the other way round.
-fn plate<'a>(invitation: &'a Invitation) -> Element<'a> {
+fn plate<'a>(pal: Pal, invitation: &'a Invitation) -> Element<'a> {
     let code = invitation.code.as_ref().map(|data| {
         qr_code(data)
             .total_size(PLATE - 2.0 * QUIET)
@@ -158,7 +186,12 @@ fn plate<'a>(invitation: &'a Invitation) -> Element<'a> {
     });
     container(code.map(Element::from))
         .center(PLATE)
-        .style(style::filled(Color::WHITE, radius::M))
+        .style(move |_| container::Style {
+            background: Some(Color::WHITE.into()),
+            // The dialog may be white too.
+            border: border::rounded(radius::L).width(1).color(pal.border),
+            ..container::Style::default()
+        })
         .into()
 }
 
@@ -217,7 +250,7 @@ fn scan<'a>(cx: &Ctx<'a>, invite: &'a Invite, invitation: &'a Invitation) -> Ele
     .align_y(Alignment::Center);
     let url = container(url)
         .padding([space::XS, space::M])
-        .style(style::filled(pal.surface, radius::S));
+        .style(sunken(pal));
     words = words
         .push(
             column![label("remote.type_it"), url]
@@ -225,7 +258,7 @@ fn scan<'a>(cx: &Ctx<'a>, invite: &'a Invite, invitation: &'a Invitation) -> Ele
                 .padding(iced::Padding::default().top(space::S)),
         )
         .push(help(cx, cx.t("remote.trouble")));
-    row![plate(invitation), words.width(Length::Fill)]
+    row![plate(pal, invitation), words.width(Length::Fill)]
         .spacing(space::XL)
         .align_y(Alignment::Center)
         .into()

@@ -867,8 +867,8 @@ pub const LINUX: &[(&str, &str)] = &[
         "Fenêtre et zone de notification, sur les bureaux qui les affichent.",
     ),
     ("settings.phone.firewall", "Ouvrir le port dans le pare-feu"),
-    ("settings.phone.firewall_desc", "Si cet ordinateur a un pare-feu (ufw, firewalld…), il peut bloquer la télécommande. Autorisez-y le port TCP choisi ci-dessus."),
-    ("settings.phone.firewall_fix", "Avec ufw\u{a0}: sudo ufw allow, suivi du port et de /tcp. Avec firewalld\u{a0}: l'application Pare-feu, onglet Ports."),
+    ("settings.phone.firewall_desc", "Si cet ordinateur a un pare-feu, il peut bloquer la télécommande. Une commande dans un terminal ouvre le port {port}."),
+    ("settings.phone.firewall_fix", "Ubuntu, Mint (ufw)\u{a0}: sudo ufw allow {port}/tcp\nFedora, openSUSE (firewalld)\u{a0}: sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload"),
     (
         "settings.system.notifications_desc",
         "Affiche une notification à chaque nouveau titre.",

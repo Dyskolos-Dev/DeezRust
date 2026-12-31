@@ -347,7 +347,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("remote.no_network", "This computer is not connected to any network."),
     ("remote.no_network_help", "Connect it to the same Wi-Fi as your phone, or to the router by cable. The remote will start by itself."),
     ("remote.offer", "Playback, volume, search, queue: control DeezRust from your phone, with nothing to install on it. Just scan a QR code."),
-    ("remote.offer_network", "Windows will ask to allow DeezRust on the network: accept for private networks. Do not turn the remote on on a public Wi-Fi."),
+    ("remote.offer_network", "Windows will ask to allow DeezRust on the network: accept for private networks. Do not use the remote on a public Wi-Fi."),
     ("remote.paired", "{name} is paired"),
     ("remote.paired_desc", "You can now control DeezRust from your phone."),
     ("remote.port_taken", "Port {port} is already used by another program."),
@@ -791,7 +791,7 @@ pub const LINUX: &[(&str, &str)] = &[
         "error.autostart",
         "Starting when you log in to your computer could not be changed: {error}",
     ),
-    ("remote.offer_network", "Do not turn the remote on on a public Wi-Fi. If a firewall protects this computer, you may have to open a port in it."),
+    ("remote.offer_network", "Do not use the remote on a public Wi-Fi. If a firewall protects this computer, you may have to open a port in it."),
     (
         "settings.app_icon.note",
         "The applications menu and shortcuts keep the Signature icon.",
@@ -801,8 +801,8 @@ pub const LINUX: &[(&str, &str)] = &[
         "Window and notification area, on desktops that show them.",
     ),
     ("settings.phone.firewall", "Open the port in the firewall"),
-    ("settings.phone.firewall_desc", "If this computer has a firewall (ufw, firewalld…), it may block the remote. Allow the TCP port chosen above in it."),
-    ("settings.phone.firewall_fix", "With ufw: sudo ufw allow, followed by the port and /tcp. With firewalld: the Firewall application, Ports tab."),
+    ("settings.phone.firewall_desc", "If this computer has a firewall, it may block the remote. A command in a terminal opens port {port}."),
+    ("settings.phone.firewall_fix", "Ubuntu, Mint (ufw): sudo ufw allow {port}/tcp\nFedora, openSUSE (firewalld): sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload"),
     (
         "settings.system.notifications_desc",
         "Shows a notification for each new track.",

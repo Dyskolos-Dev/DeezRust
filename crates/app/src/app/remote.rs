@@ -284,6 +284,8 @@ pub struct Remote {
     pub devices: Vec<Device>,
     pub invite: Option<Invite>,
     pub port_input: String,
+    /// What was asked as a port is not one: the settings say so.
+    pub port_wrong: bool,
     start: Start,
     link: Option<Box<dyn Link>>,
     requests: Option<Requests>,
@@ -293,6 +295,9 @@ pub struct Remote {
     published: Option<State>,
     /// The queue as the phones get it, made again once it changed.
     queue: Option<Arc<Vec<Track>>>,
+    /// The shuffle a phone just asked for, until the player tells it is so: a list started right
+    /// after must not undo it.
+    shuffle: Option<bool>,
 }
 
 impl Remote {
@@ -302,6 +307,7 @@ impl Remote {
             devices: Vec::new(),
             invite: None,
             port_input: settings.port.to_string(),
+            port_wrong: false,
             start: Arc::new(listen),
             link: None,
             requests: None,
@@ -309,6 +315,7 @@ impl Remote {
             given: Given::default(),
             published: None,
             queue: None,
+            shuffle: None,
         }
     }
 
@@ -337,6 +344,11 @@ impl Remote {
     /// The queue is not the same any more.
     pub fn queue_changed(&mut self) {
         self.queue = None;
+    }
+
+    /// The player told its shuffle.
+    pub fn shuffle_told(&mut self) {
+        self.shuffle = None;
     }
 
     /// Forgets what the account gave.
@@ -578,6 +590,7 @@ impl App {
     pub(super) fn apply_remote(&mut self) -> Task<Message> {
         self.remote.stop();
         self.remote.port_input = self.settings.remote.port.to_string();
+        self.remote.port_wrong = false;
         if !self.settings.remote.enabled {
             return Task::none();
         }
@@ -666,11 +679,16 @@ impl App {
             }
             RemoteMsg::PortInput(text) => {
                 self.remote.port_input = text.chars().filter(char::is_ascii_digit).collect();
+                self.remote.port_wrong = false;
                 Task::none()
             }
             RemoteMsg::SubmitPort => match self.remote.typed_port() {
+                Some(port) if port == self.settings.remote.port => Task::none(),
                 Some(port) => self.update(Message::Settings(SettingsMsg::RemotePort(port))),
-                None => Task::none(),
+                None => {
+                    self.remote.port_wrong = true;
+                    Task::none()
+                }
             },
 
             RemoteMsg::Found(reply, result) => {
@@ -849,20 +867,16 @@ impl App {
                 }
                 Message::ToggleMute
             }
-            Command::SetShuffle(on) if on != self.playback.shuffle => {
+            // Even when it seems so already: what was asked just before may not have come back.
+            Command::SetShuffle(on) => {
+                self.remote.shuffle = Some(on);
                 Message::Player(PlayerCommand::SetShuffle(on))
             }
-            Command::SetRepeat(repeat) => {
-                let mode = match repeat {
-                    Repeat::Off => RepeatMode::Off,
-                    Repeat::All => RepeatMode::All,
-                    Repeat::One => RepeatMode::One,
-                };
-                if mode == self.playback.repeat {
-                    return Task::none();
-                }
-                Message::Player(PlayerCommand::SetRepeat(mode))
-            }
+            Command::SetRepeat(repeat) => Message::Player(PlayerCommand::SetRepeat(match repeat {
+                Repeat::Off => RepeatMode::Off,
+                Repeat::All => RepeatMode::All,
+                Repeat::One => RepeatMode::One,
+            })),
             Command::SetFavourite(id, on) if on != self.favourite_ids.contains(&id) => {
                 match self.known_track(id) {
                     Some(track) if !is_episode(&track) => Message::ToggleFavourite(track),
@@ -887,7 +901,6 @@ impl App {
             },
             // Out of date, or already so.
             Command::SetVolume(_)
-            | Command::SetShuffle(_)
             | Command::SetFavourite(..)
             | Command::JumpTo { .. }
             | Command::RemoveFromQueue { .. } => return Task::none(),
@@ -895,7 +908,14 @@ impl App {
         self.update(message)
     }
 
+    /// As the phone asked, or as it is.
+    fn remote_shuffle(&self) -> bool {
+        self.remote.shuffle.unwrap_or(self.playback.shuffle)
+    }
+
+    /// Plays `source`; the shuffle stays as it is, which Flow does without.
     fn start_source(&mut self, source: Source) -> Task<Message> {
+        let shuffle = source != Source::Flow && self.remote_shuffle();
         let collection = match source {
             Source::Flow => Collection::Mix(dz_deezer::mix::flow_mix().id),
             Source::Album(id) if self.knows_album(id) => Collection::Album(id),
@@ -921,7 +941,7 @@ impl App {
             }
             Source::Album(_) | Source::Playlist(_) | Source::Artist(_) => return Task::none(),
         };
-        self.update(Message::PlayCollection(collection, false))
+        self.update(Message::PlayCollection(collection, shuffle))
     }
 
     /// Plays a list from one of its tracks, as a double click on its page does.
@@ -990,7 +1010,7 @@ impl App {
         self.playing_from(crate::stats::source_name(&TrackSource::Favourites));
         self.update(Message::CollectionLoaded {
             tracks,
-            shuffle: self.playback.shuffle,
+            shuffle: self.remote_shuffle(),
             mix: None,
         })
     }

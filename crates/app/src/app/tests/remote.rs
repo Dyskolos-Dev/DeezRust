@@ -1,6 +1,7 @@
 //! The phone remote, on a server of the tests' own: no port, no network.
 use super::*;
 use crate::app::remote::{Link, Problem, Slot, Started, Status};
+use crate::pages::settings::PORT_INPUT;
 use dz_core::settings::Remote as RemoteSettings;
 use dz_remote::{
     Address, Answer, Command as Ask, Config, Device, Pairing, Query, Repeat, Request, Source,
@@ -213,7 +214,10 @@ async fn the_server_follows_the_settings() {
         send(&mut app, remote(RemoteMsg::PortInput(wrong.into()))).await;
         send(&mut app, remote(RemoteMsg::SubmitPort)).await;
         assert_eq!(app.settings.remote.port, 50_000);
+        assert!(app.remote.port_wrong, "the settings say why");
     }
+    send(&mut app, remote(RemoteMsg::PortInput("5000".into()))).await;
+    assert!(!app.remote.port_wrong, "not while typing");
 
     // Turned off while it starts: what starts is closed at once.
     send(&mut app, turn(false)).await;
@@ -608,6 +612,73 @@ async fn a_list_plays_from_the_track_tapped() {
     assert!(app.flow_queue);
 }
 
+/// « Aléatoire » on the phone: the shuffle, then the list, before the player said a word.
+#[tokio::test]
+async fn a_list_starts_with_the_shuffle_just_asked_for() {
+    let (mut app, _fake) = remote_app(Settings::default()).await;
+    let Answer::Library { albums, .. } = query(&mut app, Query::Library).await else {
+        panic!("the library");
+    };
+    let playlist = app.library.playlists.get().unwrap()[1].id;
+    for source in [
+        Source::Album(albums[0].id),
+        Source::Playlist(playlist),
+        Source::Favourites,
+    ] {
+        for on in [true, false] {
+            let request = Request::Command(Ask::SetShuffle(on));
+            let shuffling = app.update(remote(RemoteMsg::Request(2, Slot::new(request))));
+            assert_ne!(app.playback.shuffle, on, "not told yet");
+            command(&mut app, Ask::Start(source.clone())).await;
+            settle(&mut app, shuffling).await;
+            assert_eq!(app.playback.shuffle, on, "{source:?}");
+            assert!(app.playback.playing);
+        }
+    }
+    // Flow has an order of its own.
+    command(&mut app, Ask::SetShuffle(true)).await;
+    command(&mut app, Ask::Start(Source::Flow)).await;
+    assert!(app.flow_queue && !app.playback.shuffle);
+}
+
+/// Typing a port while another one than the default is set: the field keeps the focus, whatever
+/// button shows beside it.
+#[tokio::test]
+async fn a_port_is_typed_to_the_end() {
+    use iced::advanced::{clipboard, renderer::Headless, widget::operation::focusable::focus};
+    use iced::keyboard::key::Named;
+    use iced_test::runtime::user_interface::{Cache, UserInterface};
+    use iced_test::simulator::{tap_key, typewrite};
+
+    let (mut app, _fake) = remote_app(Settings::default()).await;
+    send(&mut app, Message::Settings(SettingsMsg::RemotePort(47_811))).await;
+    send(&mut app, remote(RemoteMsg::Settings)).await;
+    send(&mut app, remote(RemoteMsg::PortInput(String::new()))).await;
+
+    let window = app.main_window.unwrap();
+    let size = main_window_settings().size;
+    let mut renderer = <iced::Renderer as Headless>::new(theme::FONT, 16.0.into(), None)
+        .await
+        .expect("a renderer");
+    let mut cache = Cache::default();
+    let mut ui = UserInterface::build(app.view(window), size, cache, &mut renderer);
+    ui.operate(&renderer, &mut focus::<()>(PORT_INPUT.into()));
+    cache = ui.into_cache();
+    let keys = typewrite("47822").chain(tap_key(Named::Enter, None));
+    for key in keys.collect::<Vec<_>>() {
+        let mut messages = Vec::new();
+        let mut ui = UserInterface::build(app.view(window), size, cache, &mut renderer);
+        let mut clipboard = clipboard::Null;
+        let cursor = iced::mouse::Cursor::Unavailable;
+        let _ = ui.update(&[key], cursor, &mut renderer, &mut clipboard, &mut messages);
+        cache = ui.into_cache();
+        for message in messages {
+            send(&mut app, message).await;
+        }
+    }
+    assert_eq!(app.settings.remote.port, 47_822);
+}
+
 #[tokio::test]
 async fn an_invitation_is_renewed_and_cancelled_with_its_dialog() {
     use keyboard::{key::Named, Key, Modifiers};
@@ -827,6 +898,7 @@ async fn the_phone_screens_draw_and_the_code_scans() {
         fake.told().refuse = Some(StartError::PortTaken(47_801));
         send(&mut app, Message::Settings(SettingsMsg::RemotePort(47_801))).await;
         send(&mut app, remote(RemoteMsg::PortInput("80".into()))).await;
+        send(&mut app, remote(RemoteMsg::SubmitPort)).await;
         write(&app, &format!("{look}-problem"), tall);
     }
 }
