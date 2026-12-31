@@ -4,8 +4,8 @@ use crate::app::remote::{Link, Problem, Slot, Started, Status};
 use crate::pages::settings::PORT_INPUT;
 use dz_core::settings::Remote as RemoteSettings;
 use dz_remote::{
-    Address, Answer, Command as Ask, Config, Device, Pairing, Query, Repeat, Request, Source,
-    StartError, State,
+    Address, Answer, Command as Ask, Config, Device, Pairing, Place, Query, Repeat, Request,
+    Source, StartError, State,
 };
 use std::sync::Mutex;
 use tokio::sync::{mpsc, oneshot};
@@ -404,7 +404,6 @@ async fn the_phone_drives_the_player() {
 #[tokio::test]
 async fn a_stale_index_or_an_unknown_id_does_nothing() {
     let (mut app, _fake) = remote_app(Settings::default()).await;
-    let ids = |app: &App| -> Vec<Id> { app.playback.queue.iter().map(|t| t.id).collect() };
     let queue = ids(&app);
     let (loved, playing) = (app.favourite_ids.clone(), app.playback.index);
     let unknown = 987_654_321;
@@ -463,6 +462,158 @@ async fn a_stale_index_or_an_unknown_id_does_nothing() {
         query(&mut app, Query::Library).await,
         Answer::Failed(_)
     ));
+}
+
+fn ids(app: &App) -> Vec<Id> {
+    app.playback.queue.iter().map(|t| t.id).collect()
+}
+
+/// Gives an order; its answer comes once the queue was told, by `sync`.
+fn order(app: &mut App, command: Ask) -> oneshot::Receiver<bool> {
+    let (reply, done) = oneshot::channel();
+    let request = Request::Order { command, reply };
+    // What it returns only waits for a player that would not answer.
+    let _ = app.update(remote(RemoteMsg::Request(2, Slot::new(request))));
+    done
+}
+
+async fn ordered(app: &mut App, command: Ask) -> bool {
+    let mut done = order(app, command);
+    sync(app).await;
+    done.try_recv().expect("an answer")
+}
+
+/// Eight different tracks, the third one playing.
+async fn queue_app() -> (App, Fake, Vec<Id>) {
+    let (mut app, fake) = remote_app(Settings::default()).await;
+    let mut seen = HashSet::new();
+    let mut tracks = app.backend.favourite_tracks().await.unwrap();
+    tracks.retain(|t| seen.insert(t.id));
+    tracks.truncate(8);
+    assert_eq!(tracks.len(), 8);
+    let play = PlayerCommand::Play {
+        tracks,
+        start: 2,
+        mix: None,
+    };
+    send(&mut app, Message::Player(play)).await;
+    sync(&mut app).await;
+    let ids = ids(&app);
+    (app, fake, ids)
+}
+
+#[tokio::test]
+async fn a_phone_puts_the_queue_in_another_order() {
+    let (mut app, fake, q) = queue_app().await;
+    let place = |index: usize, to| Ask::MoveInQueue {
+        index,
+        track: q[index],
+        to,
+    };
+    let after = |index: usize| Place::After {
+        index,
+        track: q[index],
+    };
+    assert!(ordered(&mut app, place(6, Place::Next)).await);
+    let now = [q[0], q[1], q[2], q[6], q[3], q[4], q[5], q[7]];
+    assert_eq!(ids(&app), now);
+    assert_eq!(app.playback.index, Some(2));
+    let told: Vec<Id> = fake.last().queue.iter().map(|t| t.id).collect();
+    assert_eq!(told, now, "published before the answer");
+    // Given on the queue from before: the entry, then its neighbour, is another one.
+    assert!(!ordered(&mut app, place(5, Place::Last)).await);
+    assert!(!ordered(&mut app, place(7, after(4))).await);
+    // Nor the track playing.
+    assert!(!ordered(&mut app, place(2, Place::Last)).await);
+    assert_eq!(ids(&app), now);
+    assert!(ordered(&mut app, place(7, after(2))).await);
+    assert_eq!(ids(&app)[3], q[7]);
+    // There already: done, without a word to the player.
+    assert!(ordered(&mut app, place(1, after(0))).await);
+
+    let index = app.playback.index.unwrap();
+    let playing = Some((index, ids(&app)[index]));
+    for (playing, total) in [(playing, 9), (None, 8), (Some((3, q[7])), 8)] {
+        let clear = Ask::ClearUpcoming { playing, total };
+        assert!(!ordered(&mut app, clear).await);
+    }
+    let track = app.playback.track.clone();
+    let clear = Ask::ClearUpcoming { playing, total: 8 };
+    assert!(ordered(&mut app, clear).await);
+    assert_eq!(app.playback.queue.len(), index + 1);
+    assert_eq!(app.playback.track, track, "it goes on");
+}
+
+/// Two phones and the computer, all at once: the app hears of a change after the player made it.
+#[tokio::test]
+async fn orders_wait_for_the_queue_they_go_by() {
+    let (mut app, _fake, q) = queue_app().await;
+    let remove = |index: usize, track| Ask::RemoveFromQueue { index, track };
+    let mut first = order(&mut app, remove(3, q[3]));
+    // Seen on the queue from before: the player has another track there by now.
+    let mut stale = order(&mut app, remove(5, q[5]));
+    let jump = Ask::JumpTo {
+        index: 6,
+        track: q[7],
+    };
+    let mut right = order(&mut app, jump);
+    assert_eq!(ids(&app), q, "not told yet");
+    assert!(first.try_recv().is_err() && stale.try_recv().is_err());
+    sync(&mut app).await;
+    sync(&mut app).await;
+    assert_eq!(first.try_recv(), Ok(true));
+    assert_eq!(stale.try_recv(), Ok(false));
+    assert_eq!(right.try_recv(), Ok(true));
+    let left: Vec<Id> = q.iter().copied().filter(|id| *id != q[3]).collect();
+    assert_eq!(ids(&app), left);
+    assert_eq!(app.playback.index, Some(6));
+
+    // Moved here, at the same moment.
+    let here = PlayerCommand::MoveInQueue { from: 0, to: 5 };
+    let _ = app.update(Message::Player(here));
+    let mut stale = order(&mut app, remove(1, left[1]));
+    sync(&mut app).await;
+    assert_eq!(stale.try_recv(), Ok(false));
+    assert_eq!(app.playback.queue.len(), left.len());
+
+    // A player that says nothing: what waits goes on all the same.
+    let queue = ids(&app);
+    let here = PlayerCommand::MoveInQueue { from: 0, to: 1 };
+    app.remote.player_asked(&here, &app.playback);
+    let (reply, mut done) = oneshot::channel();
+    let command = remove(1, queue[1]);
+    let request = Request::Order { command, reply };
+    send(&mut app, remote(RemoteMsg::Request(2, Slot::new(request)))).await;
+    sync(&mut app).await;
+    assert_eq!(done.try_recv(), Ok(true));
+    assert_eq!(app.playback.queue.len(), queue.len() - 1);
+}
+
+#[tokio::test]
+async fn a_whole_list_joins_the_queue() {
+    let (mut app, _fake, q) = queue_app().await;
+    let Answer::Library { playlists, .. } = query(&mut app, Query::Library).await else {
+        panic!("the library");
+    };
+    let source = Source::Playlist(playlists[0].id);
+    let Answer::Tracks(tracks) = query(&mut app, Query::Tracks(source.clone())).await else {
+        panic!("tracks");
+    };
+    let added: Vec<Id> = tracks.iter().map(|t| t.id).collect();
+    assert!(!added.is_empty());
+    let all = |source: &Source, next| Ask::AddAll {
+        source: source.clone(),
+        next,
+    };
+    command(&mut app, all(&source, true)).await;
+    assert_eq!(ids(&app), [&q[..3], &added, &q[3..]].concat());
+    command(&mut app, all(&source, false)).await;
+    assert_eq!(ids(&app), [&q[..3], &added, &q[3..], &added].concat());
+    let queue = ids(&app);
+    for source in [Source::Flow, Source::Album(987_654_321)] {
+        assert!(!ordered(&mut app, all(&source, true)).await);
+    }
+    assert_eq!(ids(&app), queue);
 }
 
 #[tokio::test]

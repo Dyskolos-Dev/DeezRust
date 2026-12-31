@@ -124,6 +124,55 @@ pub enum Command {
     },
     PlayNext(Id),
     Enqueue(Id),
+    /// Moves the entry `index` of the queue, if it still is `track`; the one playing stays.
+    MoveInQueue {
+        index: usize,
+        track: Id,
+        to: Place,
+    },
+    /// Takes out what comes after the track playing, if the queue still is the one the phone
+    /// showed: the entry playing, and how many there are in all.
+    ClearUpcoming {
+        playing: Option<(usize, Id)>,
+        total: usize,
+    },
+    /// A whole list, right after the track playing or at the end of the queue.
+    AddAll {
+        source: Source,
+        next: bool,
+    },
+}
+
+/// Where an entry of the queue goes. Never before the track playing: it would not be heard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Right after the track playing.
+    Next,
+    /// Right after the entry `index`, if it still is `track`.
+    After {
+        index: usize,
+        track: Id,
+    },
+    Last,
+}
+
+impl Place {
+    /// The index an entry gets here, once moved from the index `from`. `playing`: the index of
+    /// the track playing, in a queue of `total`.
+    pub fn index(self, from: usize, playing: Option<usize>, total: usize) -> usize {
+        let first = playing.map_or(0, |i| i + 1);
+        // Between which entries, as they are numbered before the move.
+        let gap = match self {
+            Place::Next => first,
+            Place::After { index, .. } => (index + 1).max(first),
+            Place::Last => total,
+        };
+        if from < gap {
+            gap - 1
+        } else {
+            gap
+        }
+    }
 }
 
 /// Something to listen to.
@@ -167,6 +216,12 @@ pub enum Answer {
 #[derive(Debug)]
 pub enum Request {
     Command(Command),
+    /// A command whose phone wants to know: `reply` says whether it was done, once the state that
+    /// shows it was published. Dropping it is a no.
+    Order {
+        command: Command,
+        reply: oneshot::Sender<bool>,
+    },
     /// Dropping `reply` tells the phone that it failed.
     Query {
         query: Query,

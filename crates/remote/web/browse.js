@@ -2,6 +2,7 @@
 import { show } from './backdrop.js';
 import { $, EASE, art, calm, failed, follow, glide, h, icon, iconButton, knock, notice, settle, sized, toast } from './dom.js';
 import { ask, computer } from './link.js';
+import { isLifted, lift, release } from './reorder.js';
 import { actions, get } from './state.js';
 import { t } from './texts.js';
 
@@ -213,7 +214,8 @@ function openDetail(item, kind) {
   };
   const buttons = h('div', { class: 'buttons' },
     h('button', { class: 'pill', onclick: run(false) }, icon('play', 'solid'), h('span', { text: t('play') })),
-    h('button', { class: 'pill quiet', onclick: run(true) }, icon('shuffle'), h('span', { text: t('shuffled') })));
+    h('button', { class: 'pill quiet', onclick: run(true) }, icon('shuffle'), h('span', { text: t('shuffled') })),
+    iconButton('more', t('actionsFor', item.title), () => hooks.listMenu(item.title, loved ? h('span', { class: 'tile' }, icon('heart')) : art(item.cover, 264, { round: kind === 'artist', glyph: GLYPHS[kind], eager: true }), source, about.textContent), 'quiet'));
   const label = { album: t('album'), playlist: t('playlist'), artist: t('artist') }[kind];
   about.textContent = [label, item.by].filter(Boolean).join(' · ');
   const el = page(item.title, [
@@ -341,9 +343,25 @@ let queueShown = '';
 /** The rows, by the name of their entry: the ones that stay are moved, not made again. */
 let rows = new Map();
 let withPast = false;
+/**
+ * A finger is on the list: drawn again under it, the row it is on would not hear the rest. It
+ * scrolls, or leaves, soon enough.
+ */
+let pressed = false;
+
+for (const name of ['pointerup', 'pointercancel']) {
+  addEventListener(name, (event) => {
+    if (!pressed || !event.isPrimary) return;
+    pressed = false;
+    // After the tap, which comes next.
+    setTimeout(renderQueue);
+  });
+}
 
 function queuePage() {
   queueList = h('div', { class: 'queue' });
+  pressed = false;
+  queueList.addEventListener('pointerdown', (event) => { if (event.isPrimary) pressed = true; });
   queueShown = '';
   rows = new Map();
   return page(t('tabQueue'), [h('div', { class: 'wide' }, h('div', { class: 'head' }, h('h1', { class: 'large', text: t('tabQueue') }))), queueList]);
@@ -351,14 +369,17 @@ function queuePage() {
 
 /** A row of the queue. Its number is on it, for it changes with what comes before. */
 function queueRow(track) {
-  const tap = () => { knock(); if (el.index === get('index')) hooks.play(); else actions.jump(el.index); };
-  const remove = () => {
-    if (!actions.remove(el.index)) return;
-    knock();
-    toast(t('removed'));
-  };
-  const row = trackRow(track, { tap, more: iconButton('close', t('remove', track.title), remove) });
+  const tap = () => { knock(); if (el.index === get('index')) hooks.play(); else actions.jump(el.index, track.id); };
+  const remove = async () => { if (await actions.remove(el.index, track.id)) toast(t('removed')); };
+  const open = () => hooks.queueMenu(el);
+  const row = trackRow(track, { tap, more: [
+    iconButton('more', t('actionsFor', track.title), open),
+    // A tap, or a screen reader, finds "move up" and "move down" in the menu.
+    iconButton('handle', t('move', track.title), open, 'handle'),
+  ] });
   const el = h('li', {}, h('div', { class: 'under', 'aria-hidden': 'true' }, h('span', { text: t('removeShort') }), icon('close')), row);
+  el.track = track;
+  let held = null;
   let pulled = 0;
   const move = (x, time) => {
     pulled = x;
@@ -367,12 +388,20 @@ function queueRow(track) {
     if (x) el.classList.add('pulled');
   };
   follow(row, {
-    begin: (direction, { dx }) => direction === 'x' && dx < 0,
-    move: ({ dx }) => move(Math.min(dx, 0), 0),
-    end({ dx, vx }) {
+    begin(direction, { dx, dy }, { y, target }) {
+      if (direction === 'y') held = target.closest('.handle') && lift(el, y + dy, { asked: (above) => reordered(el, above), dropped: (above) => dropped(el, above) });
+      return direction === 'y' ? Boolean(held) : dx < 0 && !isLifted();
+    },
+    move({ dx, y }) {
+      if (held) held.move(y);
+      else move(Math.min(dx, 0), 0);
+    },
+    end({ dx, vx, cancelled }) {
+      if (held) { held.drop(cancelled); held = null; return; }
       const width = row.offsetWidth;
       if (dx < -width * 0.4 || vx < -0.6) {
         const time = settle(width + dx, vx);
+        knock();
         move(-width, time);
         setTimeout(remove, calm() ? 0 : time * 0.7);
         // DeezRust may not agree.
@@ -386,7 +415,38 @@ function queueRow(track) {
   return el;
 }
 
+/** The row `el` was let go under the row `above`, or at the top. */
+function reordered(el, above) {
+  const to = above ? { after: { index: above.index, track: above.track.id } } : 'next';
+  knock();
+  actions.place(el.index, el.track.id, to);
+}
+
+/** It rests there. Of two rows of the same track, each keeps its own place on the screen. */
+function dropped(el, above) {
+  if (above !== undefined) {
+    const list = [...rows.values()].filter((row) => row !== el);
+    const at = above ? list.indexOf(above) + 1 : list.findIndex((row) => row.parentElement === el.parentElement);
+    list.splice(at, 0, el);
+    rows = new Map();
+    const named = namer();
+    for (const row of list) {
+      row.dataset.name = named(row.track.id);
+      rows.set(row.dataset.name, row);
+    }
+  }
+  queueShown = '';
+  renderQueue();
+}
+
+/** Names the entries: the same track may come several times. */
+function namer() {
+  const seen = new Map();
+  return (id) => { const n = (seen.get(id) ?? 0) + 1; seen.set(id, n); return `${id} ${n}`; };
+}
+
 function renderQueue() {
+  if (isLifted() || pressed || !queueList) return;
   const { start, total, tracks } = get('queue');
   const index = get('index');
   const key = `${start} ${total} ${index} ${withPast} ${tracks.map((track) => track.id).join()}`;
@@ -394,8 +454,7 @@ function renderQueue() {
   queueShown = key;
   if (!tracks.length) return queueList.replaceChildren(notice('queue', t('queueEmpty'), t('queueEmptyText'), { text: t('startFlow'), icon: 'play', run: () => actions.start({ kind: 'flow' }) }));
   // Each row keeps its place on the screen, then moves to its new one.
-  const seen = new Map();
-  const nameOf = (id) => { const n = (seen.get(id) ?? 0) + 1; seen.set(id, n); return `${id} ${n}`; };
+  const nameOf = namer();
   const before = new Map([...queueList.querySelectorAll('li')].map((el) => [el.dataset.name, el.getBoundingClientRect().top]));
   const at = index === null ? -1 : index - start;
   const past = [];
@@ -422,9 +481,10 @@ function renderQueue() {
   queueList.replaceChildren(...[
     toggle, withPast && past.length && h('ul', {}, past),
     now && h('div', { class: 'section-head wide' }, h('h2', { text: t('nowPlaying') })), now && h('ul', { class: 'now' }, now),
-    next.length && h('div', { class: 'section-head wide' }, h('h2', { text: t('upNext') })), next.length && h('ul', {}, next),
+    next.length && h('div', { class: 'section-head wide' }, h('h2', { text: t('upNext') }), h('button', { class: 'text-button', text: t('clearQueue'), 'aria-label': t('clearAsk'), onclick: () => hooks.askClear() })), next.length && h('ul', {}, next),
     rest > 0 && h('p', { class: 'note', text: t('andMore', rest) }),
   ].filter(Boolean));
+  release(rows.values());
   mark();
   if (current !== 'queue' || calm() || !before.size) return;
   for (const el of queueList.querySelectorAll('li')) {
