@@ -40,13 +40,20 @@ pub fn is_local(peer: IpAddr) -> bool {
     }
 }
 
-/// The `Host` a browser sends to reach `local`: always the address itself, never a name. A name
-/// would be one that someone else's DNS points at us (DNS rebinding).
-pub fn is_own_host(host: &str, local: SocketAddr) -> bool {
+/// The `Host` a browser sends to reach `local` by its address.
+pub fn is_own_address(host: &str, local: SocketAddr) -> bool {
     match host.parse::<SocketAddr>() {
         Ok(address) => address == local,
         // Port 80 is not written.
         Err(_) => local.port() == 80 && host.parse() == Ok(local.ip()),
+    }
+}
+
+/// `ip` or a name with `port`, as a browser writes it.
+pub fn host(name: impl std::fmt::Display, port: u16) -> String {
+    match port {
+        80 => name.to_string(),
+        port => format!("{name}:{port}"),
     }
 }
 
@@ -297,9 +304,9 @@ mod tests {
     }
 
     #[test]
-    fn a_host_is_the_address_itself() {
+    fn an_address_is_only_itself() {
         let local = "192.168.1.20:47800".parse().unwrap();
-        assert!(is_own_host("192.168.1.20:47800", local));
+        assert!(is_own_address("192.168.1.20:47800", local));
         for host in [
             "evil.example:47800",
             "localhost:47800",
@@ -308,9 +315,9 @@ mod tests {
             "192.168.1.21:47800",
             "",
         ] {
-            assert!(!is_own_host(host, local), "{host}");
+            assert!(!is_own_address(host, local), "{host}");
         }
-        assert!(is_own_host(
+        assert!(is_own_address(
             "192.168.1.20",
             "192.168.1.20:80".parse().unwrap()
         ));

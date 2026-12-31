@@ -2,7 +2,7 @@
 use crate::api::*;
 use crate::devices::Devices;
 use crate::shared::Shared;
-use crate::{http, net};
+use crate::{http, name, net};
 use std::future::poll_fn;
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
@@ -15,13 +15,16 @@ use tokio::task::{AbortHandle, JoinSet};
 
 /// How long the port may take to be free again, when a server was just dropped.
 const PORT_RELEASE: Duration = Duration::from_secs(1);
+/// Between two looks at a file of phones that could not be read.
+const RECOVERY: Duration = Duration::from_secs(5);
 
 /// Listens until it is dropped, which frees the port and closes every connection.
 pub struct Server {
     port: u16,
     shared: Arc<Shared>,
     listener: Arc<Listener>,
-    accepting: AbortHandle,
+    /// Everything that runs for it.
+    tasks: Vec<AbortHandle>,
 }
 
 /// The open port. Taken out by [`Server`]'s drop: the port is then free without waiting for the
@@ -50,15 +53,40 @@ impl Server {
         let shared = Shared::new(config.computer, config.language, devices, requests);
         let shared = Arc::new(shared);
         let listener = Arc::new(Listener(Mutex::new(Some(listener))));
-        let accepting = tokio::spawn(accept(listener.clone(), shared.clone())).abort_handle();
+        let accepting = tokio::spawn(accept(listener.clone(), shared.clone()));
+        let recovering = tokio::spawn(recover(shared.clone()));
         tracing::info!(port, "the phone remote is on");
         let server = Self {
             port,
             shared,
             listener,
-            accepting,
+            tasks: vec![accepting.abort_handle(), recovering.abort_handle()],
         };
         Ok((server, receiver))
+    }
+
+    /// Has the phones find this computer by a name of its own, on top of its address: they stay
+    /// paired when its address changes. Answers on UDP port 5353, which it shares, until this is
+    /// dropped. Must be called in a tokio runtime, once.
+    pub fn answer_to_name(&mut self) {
+        let (shared, port) = (self.shared.clone(), self.port);
+        let known = move || {
+            let name = shared.devices.host()?;
+            shared.answers_for(net::host(&name, port));
+            Some(name)
+        };
+        // The phones that come from now on are told, unless the name cannot be read yet.
+        let mut name = known();
+        let answering = tokio::spawn(async move {
+            loop {
+                match name {
+                    Some(name) => return name::answer_for(name).await,
+                    None => tokio::time::sleep(Duration::from_secs(1)).await,
+                }
+                name = known();
+            }
+        });
+        self.tasks.push(answering.abort_handle());
     }
 
     /// What the phones show from now on. Never blocks.
@@ -82,10 +110,7 @@ impl Server {
         };
         let (code, expires_at) = self.shared.devices.invite(Instant::now())?;
         // After the #: a browser keeps it for itself, no request and no log ever holds it.
-        let url = match self.port {
-            80 => format!("http://{ip}/#{code}"),
-            port => format!("http://{ip}:{port}/#{code}"),
-        };
+        let url = format!("http://{}/#{code}", net::host(ip, self.port));
         Ok(Pairing { url, expires_at })
     }
 
@@ -118,8 +143,8 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.listener.lock().take();
-        // The connections belong to this task, and end with it.
-        self.accepting.abort();
+        // The connections belong to one of these, and end with it.
+        self.tasks.iter().for_each(AbortHandle::abort);
         self.shared.devices.close();
         tracing::info!("the phone remote is off");
     }
@@ -143,6 +168,22 @@ async fn listen(port: u16) -> Result<TcpListener, StartError> {
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+/// Until the phones could all be read.
+async fn recover(shared: Arc<Shared>) {
+    if !shared.devices.is_sealed() {
+        return;
+    }
+    loop {
+        let trying = shared.clone();
+        let done = tokio::task::spawn_blocking(move || trying.devices.recover());
+        if done.await.unwrap_or(true) {
+            shared.tell_devices();
+            return;
+        }
+        tokio::time::sleep(RECOVERY).await;
     }
 }
 
@@ -180,5 +221,107 @@ async fn accept(listener: Arc<Listener>, shared: Arc<Shared>) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    async fn ask(port: u16, request: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    }
+
+    /// Everything but the answers on port 5353, which would depend on the network.
+    #[tokio::test]
+    async fn the_name_opens_what_the_address_does_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config {
+            port: 0,
+            devices_file: dir.path().join("phones.json"),
+            computer: "Bureau".into(),
+            language: Language::English,
+        };
+        let (server, _requests) = Server::start(config).await.unwrap();
+        let port = server.port;
+        let name = server.shared.devices.host().unwrap();
+        let get = |path: &str, headers: String| {
+            let request = format!("GET {path} HTTP/1.1\r\nConnection: close\r\n{headers}\r\n");
+            async move { ask(port, &request).await }
+        };
+        let host = |host: &str| format!("Host: {host}\r\n");
+        let (by_name, by_address) = (format!("{name}:{port}"), format!("127.0.0.1:{port}"));
+
+        // As long as we do not answer for it, it is a name like any other.
+        let answer = get("/", host(&by_name)).await;
+        assert!(answer.starts_with("HTTP/1.1 421"), "{answer}");
+
+        server.shared.answers_for(by_name.clone());
+        let page = get("/", host(&by_name)).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        for wrong in [
+            name.clone(),
+            format!("{name}:{}", port ^ 1),
+            format!("{name}.:{port}"),
+            format!("x{name}:{port}"),
+            format!("x.{name}:{port}"),
+            format!("{name}.evil.example:{port}"),
+            format!("deezrust-0000000000.local:{port}"),
+            format!("evil.example:{port}"),
+            format!("localhost:{port}"),
+        ] {
+            for path in ["/", "/here.svg"] {
+                let answer = get(path, host(&wrong)).await;
+                assert!(answer.starts_with("HTTP/1.1 421"), "{wrong}: {answer}");
+            }
+        }
+
+        // The only thing that another site may show: for who knows the name, which is on no
+        // page. It says nothing but that the name works.
+        let here = get("/here.svg?1", host(&by_name)).await.to_lowercase();
+        assert!(here.starts_with("http/1.1 200"), "{here}");
+        assert!(here.contains("cross-origin-resource-policy: cross-origin"));
+        assert!(!here.contains("access-control"));
+        let hidden = get("/here.svg", host(&by_address)).await;
+        assert!(hidden.starts_with("HTTP/1.1 404"), "{hidden}");
+        for (path, own) in [("/", &by_name), ("/", &by_address), ("/icon.svg", &by_name)] {
+            let answer = get(path, host(own)).await.to_lowercase();
+            assert!(answer.contains("cross-origin-resource-policy: same-origin"));
+        }
+
+        // The page at the name may use the address; no other way round, nor for another file.
+        let origin = |own: &str, from: &str| format!("Host: {own}\r\nOrigin: http://{from}\r\n");
+        let answer = get("/app.js", origin(&by_address, &by_name)).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        let answer = get("/here.svg", origin(&by_name, &by_address)).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        let ws = |headers| {
+            let request = format!(
+                "GET /ws HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                 Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+                 {headers}\r\n"
+            );
+            async move {
+                let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                stream.write_all(request.as_bytes()).await.unwrap();
+                let mut status = [0; 12];
+                stream.read_exact(&mut status).await.unwrap();
+                String::from_utf8_lossy(&status[9..]).into_owned()
+            }
+        };
+        assert_eq!(ws(origin(&by_name, &by_name)).await, "101");
+        assert_eq!(ws(origin(&by_address, &by_name)).await, "101");
+        assert_eq!(ws(origin(&by_address, &by_address)).await, "101");
+        assert_eq!(ws(origin(&by_name, &by_address)).await, "403");
+        let evil = format!("evil.example:{port}");
+        assert_eq!(ws(origin(&by_name, &evil)).await, "403");
+        assert_eq!(ws(origin(&evil, &by_name)).await, "421");
+        assert_eq!(ws(host(&by_name)).await, "403");
     }
 }

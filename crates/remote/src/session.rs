@@ -2,12 +2,13 @@
 use crate::api::{Answer, Query, Request};
 use crate::assets::BUILD;
 use crate::crypto::{self, Bytes32};
-use crate::devices::{device_name, Admitted};
+use crate::devices::{device_name, Admitted, Greeting, Purpose};
+use crate::joining::Outcome;
 use crate::limits::Bucket;
 use crate::shared::Shared;
 use crate::wire::{self, First, Refusal, Told, Wanted};
 use futures_util::{SinkExt, StreamExt};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -86,8 +87,14 @@ impl Drop for Presence {
     }
 }
 
-pub async fn run<S>(stream: S, peer: IpAddr, user_agent: &str, shared: Arc<Shared>)
-where
+/// `address`: ours, as the phone reached it.
+pub async fn run<S>(
+    stream: S,
+    peer: IpAddr,
+    address: SocketAddr,
+    user_agent: &str,
+    shared: Arc<Shared>,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let config = WebSocketConfig::default()
@@ -105,7 +112,7 @@ where
         // Before the phone hears that it is paired: it must still be after a power cut.
         let saving = shared.clone();
         let _ = tokio::task::spawn_blocking(move || saving.devices.save()).await;
-        let _ = converse(&mut phone, admitted, news, &shared).await;
+        let _ = converse(&mut phone, admitted, (peer, address), news, &shared).await;
     }
     // Said properly, and what was on its way is read: otherwise the system drops the connection
     // at once, and the phone never reads our last words.
@@ -129,7 +136,9 @@ async fn introduce<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(None);
     }
     let nonce: Bytes32 = crypto::random().map_err(|_| Over)?;
-    phone.say(wire::challenge(&crypto::hex(&nonce))).await?;
+    phone
+        .say(wire::challenge(&crypto::hex(&nonce), &BUILD))
+        .await?;
     let first = async {
         loop {
             if let Some(text) = phone.next().await? {
@@ -141,16 +150,19 @@ async fn introduce<S: AsyncRead + AsyncWrite + Unpin>(
     let now = Instant::now();
     let refusal = match serde_json::from_str(&first).map_err(|_| Over)? {
         First::Hello { proof } => match shared.devices.hello(&proof, &nonce) {
-            Some(admitted) => return Ok(Some((admitted, None))),
-            None => Refusal::Device,
+            Greeting::In(admitted) => return Ok(Some((admitted, None))),
+            Greeting::Unknown => Refusal::Device,
+            // Without a word: it comes back by itself, and will be known by then.
+            Greeting::NotNow => return Ok(None),
         },
         First::Pair { proof, before } => {
             let name = device_name(user_agent);
             let devices = &shared.devices;
-            let paired = devices.pair(&proof, &nonce, &name, before.as_ref(), now);
+            let paired = devices.pair(&proof, &nonce, &name, before.as_ref(), peer, now);
             match paired.map_err(|_| Over)? {
                 Some(paired) => {
                     tracing::info!(%name, "a phone was paired");
+                    shared.joining.done(peer);
                     let secret = crypto::hex(&paired.hidden_secret);
                     let news = wire::paired(&paired.admitted.device, &secret);
                     return Ok(Some((paired.admitted, Some(news))));
@@ -158,27 +170,76 @@ async fn introduce<S: AsyncRead + AsyncWrite + Unpin>(
                 None => Refusal::Code,
             }
         }
+        First::Ask { key } => {
+            wait_for_a_yes(phone, peer, &key, shared).await?;
+            return Ok(None);
+        }
     };
     shared.limits.failed(peer, now);
     phone.say(wire::refused(refusal)).await?;
     Ok(None)
 }
 
-/// Until the phone leaves, or is removed.
+/// An icon of the home screen asks to join: until the person answers on the phone it is on. A
+/// yes gives it a code, to pair with like any other.
+async fn wait_for_a_yes<S: AsyncRead + AsyncWrite + Unpin>(
+    phone: &mut Phone<S>,
+    peer: IpAddr,
+    key: &str,
+    shared: &Shared,
+) -> Result<(), Over> {
+    let theirs = crypto::unhex(key).ok_or(Over)?;
+    let mut changes = shared.joining.changes();
+    let asked = shared.joining.ask(peer, &theirs, Instant::now());
+    let Some(waiting) = asked.map_err(|_| Over)? else {
+        return phone.say(wire::refused(Refusal::Busy)).await;
+    };
+    phone.say(wire::asked(&crypto::hex(&waiting.ours))).await?;
+    let mut heard = time::Instant::now();
+    let mut ping = time::interval(PING);
+    loop {
+        match shared.joining.outcome(&waiting, Instant::now()) {
+            Outcome::NotYet => {}
+            Outcome::Accepted(device) => {
+                let purpose = Purpose::Home(device);
+                let (nonce, code) = another_way_in(&waiting.key, purpose, peer, shared)?;
+                return phone.say(wire::accepted(&nonce, &code)).await;
+            }
+            Outcome::Declined => return phone.say(wire::DECLINED).await,
+        }
+        tokio::select! {
+            () = time::sleep_until(heard + SILENCE) => return Err(Over),
+            message = phone.next() => {
+                message?;
+                heard = time::Instant::now();
+            }
+            changed = changes.changed() => changed.map_err(|_| Over)?,
+            _ = ping.tick() => phone.send(Message::Ping(Default::default())).await?,
+        }
+    }
+}
+
+/// Until the phone leaves, or is removed. `peer` is its address, `address` ours.
 async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
     phone: &mut Phone<S>,
     mut admitted: Admitted,
+    (peer, address): (IpAddr, SocketAddr),
     news: Option<String>,
     shared: &Shared,
 ) -> Result<(), Over> {
     if let Some(news) = news {
         phone.say(news).await?;
     }
-    phone.say(wire::welcome(&shared.computer, &BUILD)).await?;
+    let welcome = wire::welcome(&shared.computer, &BUILD, shared.host(), address);
+    phone.say(welcome).await?;
 
     let mut shown = shared.shown.subscribe();
     let mut told = Told::default();
     let mut stale = true;
+    // The icon that asks to join, on this same phone.
+    let mut joining = shared.joining.changes();
+    joining.mark_changed();
+    let mut asking = None;
     let mut next_update = time::Instant::now();
     let mut heard = time::Instant::now();
     let mut ping = time::interval(PING);
@@ -201,13 +262,21 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
                     None => {}
                     Some(Wanted::Pong) => phone.say(wire::PONG).await?,
                     Some(Wanted::Home) => {
-                        let code = shared.devices.invite_home(&admitted.device, Instant::now());
-                        let nonce = crypto::random().map_err(|_| Over)?;
-                        let code = crypto::hide(&code.map_err(|_| Over)?, &admitted.key, &nonce);
-                        phone.say(wire::home(&crypto::hex(&nonce), &code)).await?;
+                        let purpose = Purpose::Home(admitted.device.clone());
+                        let (nonce, code) = another_way_in(&admitted.key, purpose, peer, shared)?;
+                        phone.say(wire::home(&nonce, &code)).await?;
+                    }
+                    Some(Wanted::Move) => {
+                        let purpose = Purpose::Name(admitted.device.clone());
+                        let (nonce, code) = another_way_in(&admitted.key, purpose, peer, shared)?;
+                        phone.say(wire::moving(&nonce, &code)).await?;
                     }
                     Some(Wanted::Forget) => {
                         shared.devices.remove(&admitted.device);
+                    }
+                    Some(Wanted::Join { id, yes }) => {
+                        let now = Instant::now();
+                        shared.joining.settle(peer, &id, &admitted.device, yes, now);
                     }
                     Some(Wanted::Command(command)) => {
                         shared.ask(Request::Command(command));
@@ -225,6 +294,22 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
                 let (id, answer) = answered.map_err(|_| Over)?;
                 phone.say(wire::answer(id, answer)).await?;
             }
+            changed = joining.changed() => {
+                changed.map_err(|_| Over)?;
+                let question = shared.joining.question(peer, Instant::now());
+                if question != asking {
+                    let news = match &question {
+                        Some((id, key)) => {
+                            let nonce = crypto::random().map_err(|_| Over)?;
+                            let number = crypto::hide(&crypto::number(key), &admitted.key, &nonce);
+                            wire::join(id, &crypto::hex(&nonce), &number)
+                        }
+                        None => wire::NO_JOIN.into(),
+                    };
+                    phone.say(news).await?;
+                    asking = question;
+                }
+            }
             changed = shown.changed(), if !stale => {
                 changed.map_err(|_| Over)?;
                 stale = true;
@@ -240,6 +325,20 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
             _ = ping.tick() => phone.send(Message::Ping(Default::default())).await?,
         }
     }
+}
+
+/// A code for who holds `key`, at the address `peer`, that they alone can read, and the nonce it
+/// is hidden with.
+fn another_way_in(
+    key: &Bytes32,
+    purpose: Purpose,
+    peer: IpAddr,
+    shared: &Shared,
+) -> Result<(String, String), Over> {
+    let code = shared.devices.invite_again(purpose, peer, Instant::now());
+    let nonce = crypto::random().map_err(|_| Over)?;
+    let code = crypto::hide(&code.map_err(|_| Over)?, key, &nonce);
+    Ok((crypto::hex(&nonce), code))
 }
 
 /// The app's answer; None when it gives none in time.
@@ -264,7 +363,8 @@ mod tests {
         let (requests, _receiver) = tokio::sync::mpsc::unbounded_channel();
         let shared = Shared::new("".into(), Language::English, devices, requests);
         let (server, mut stranger) = tokio::io::duplex(1024);
-        let serving = run(server, [127, 0, 0, 1].into(), "", Arc::new(shared));
+        let here = ([127, 0, 0, 1], 80).into();
+        let serving = run(server, [127, 0, 0, 1].into(), here, "", Arc::new(shared));
         let flooding = async {
             // 125 bytes, masked with zeros.
             let mut ping = [0; 131];

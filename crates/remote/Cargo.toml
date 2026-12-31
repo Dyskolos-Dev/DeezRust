@@ -20,9 +20,13 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 sha2 = "0.11"
+# For UDP port 5353, which every mDNS responder of the computer shares.
+socket2 = "0.6"
 subtle = "2.6"
 # The WebSocket protocol only, on the connections hyper accepted: no TLS, no client.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The key that an icon of the home screen has in common with us, when it asks to join.
+x25519-dalek = { version = "3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101.0", features = [

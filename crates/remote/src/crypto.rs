@@ -12,10 +12,16 @@
 //!   a connection that was listened to, the secret can be found).
 //! - A code for the home screen, asked for by a phone that is in, comes hidden under
 //!   `HMAC(hash, "home" + nonce)`, with a nonce of its own.
+//! - An icon of the home screen that came without a code has nothing in common with us yet: both
+//!   sides make a key for the occasion (X25519), and what they have in common is
+//!   `HMAC(X25519(ours, theirs), "join" + SHA-256(theirs + ours))`. The number that the person
+//!   compares comes from it, and the code for the icon goes hidden under it. Who only listens
+//!   learns neither, however long they try afterwards.
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::io;
 use subtle::ConstantTimeEq;
+use x25519_dalek::{x25519, X25519_BASEPOINT_BYTES};
 
 /// A nonce, a secret, a hash or a proof.
 pub type Bytes32 = [u8; 32];
@@ -55,6 +61,23 @@ pub fn same(a: &Bytes32, b: &Bytes32) -> bool {
 pub fn xor(mut a: Bytes32, b: Bytes32) -> Bytes32 {
     a.iter_mut().zip(b).for_each(|(a, b)| *a ^= b);
     a
+}
+
+/// What we have in common with who holds the other half of `theirs`, and the half that they need.
+/// None for a key made so that the result is known in advance.
+pub fn agree(theirs: &Bytes32) -> io::Result<Option<(Bytes32, Bytes32)>> {
+    let secret = random()?;
+    let ours = x25519(secret, X25519_BASEPOINT_BYTES);
+    let common = x25519(secret, *theirs);
+    let both = Sha256::new().chain_update(theirs).chain_update(ours);
+    let key = sign(&common, "join", &both.finalize().into());
+    Ok((!same(&common, &[0; 32])).then_some((key, ours)))
+}
+
+/// Four digits, to be compared by a person.
+pub fn number(key: &Bytes32) -> String {
+    let [a, b, c, d, ..] = sign(key, "number", &[0; 32]);
+    format!("{:04}", u32::from_be_bytes([a, b, c, d]) % 10_000)
 }
 
 /// `code`, for the phone whose secret has the hash `key` and nobody else, in hexadecimal.
@@ -107,6 +130,21 @@ mod tests {
         for wrong in ["", "00", &"g".repeat(64), &"é".repeat(32), &"0".repeat(66)] {
             assert_eq!(unhex(wrong), None);
         }
+    }
+
+    #[test]
+    fn two_sides_agree_and_a_rigged_key_is_refused() {
+        let secret = random().unwrap();
+        let theirs = x25519(secret, X25519_BASEPOINT_BYTES);
+        let (key, ours) = agree(&theirs).unwrap().unwrap();
+        let both = Sha256::new().chain_update(theirs).chain_update(ours);
+        let common = x25519(secret, ours);
+        assert_eq!(sign(&common, "join", &both.finalize().into()), key);
+        assert_eq!(number(&key).len(), 4);
+        assert!(agree(&[0; 32]).unwrap().is_none());
+        let mut one = [0; 32];
+        one[0] = 1;
+        assert!(agree(&one).unwrap().is_none());
     }
 
     #[test]
