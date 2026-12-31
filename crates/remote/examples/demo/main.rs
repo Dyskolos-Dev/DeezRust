@@ -2,7 +2,7 @@
 //!
 //! Scan the code, or open the address in a browser. The player answers what the phone asks. Lines
 //! typed here show the other states; `help` lists them. `--port <n>` and `--english` change the
-//! defaults; `--idle` starts with nothing playing.
+//! defaults; `--idle` starts with nothing playing, `--no-name` without a name on the network.
 mod covers;
 
 use dz_core::{
@@ -527,7 +527,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Language::French
         },
     };
-    let (server, mut requests) = Server::start(config).await?;
+    let (mut server, mut requests) = Server::start(config).await?;
+    if !has("--no-name") {
+        server.answer_to_name();
+    }
     for address in server.addresses() {
         println!("Address: {} ({})", address.ip, address.interface);
     }

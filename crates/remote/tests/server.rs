@@ -18,6 +18,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
+use x25519_dalek::{x25519, X25519_BASEPOINT_BYTES};
 
 /// Long enough for a busy machine; nothing waits this long when all is well.
 const SOON: Duration = Duration::from_secs(10);
@@ -177,10 +178,10 @@ impl Phone {
         json!({"t": "pair", "proof": hex(&sign(code.as_bytes(), "pair", &self.nonce)), "before": null})
     }
 
-    /// Asks for a code for the home screen, and uncovers it.
-    async fn home_code(&mut self, paired: &Paired) -> String {
-        self.say(json!({"t": "home"})).await;
-        let home = self.hear_a("home").await;
+    /// Asks for a code for the home screen ("home") or for our name ("move"), and uncovers it.
+    async fn code_for(&mut self, way: &str, paired: &Paired) -> String {
+        self.say(json!({"t": way})).await;
+        let home = self.hear_a(way).await;
         let nonce = unhex(home["nonce"].as_str().unwrap());
         let mask = sign(&Sha256::digest(&paired.secret), "home", &nonce);
         let hidden = unhex(home["code"].as_str().unwrap());
@@ -188,8 +189,17 @@ impl Phone {
     }
 
     async fn pair(port: u16, code: &str) -> (Self, Paired) {
+        Self::pair_again(port, code, None).await
+    }
+
+    /// Pairs a phone that was `before`, as far as it remembers.
+    async fn pair_again(port: u16, code: &str, before: Option<&Paired>) -> (Self, Paired) {
         let mut phone = Self::connect(port).await;
-        phone.say(phone.pair_message(code)).await;
+        let mut message = phone.pair_message(code);
+        if let Some(before) = before {
+            message["before"] = phone.hello_message(before);
+        }
+        phone.say(message).await;
         let paired = phone.hear_a("paired").await;
         let hidden = unhex(paired["secret"].as_str().unwrap());
         let secret = xor(&hidden, &sign(code.as_bytes(), "secret", &phone.nonce));
@@ -486,7 +496,7 @@ async fn the_home_screen_gets_a_way_in_of_its_own() {
     let (server, _requests) = start(dir.path()).await;
     let (code, port) = invite(&server);
     let (mut phone, paired) = Phone::pair(port, &code).await;
-    let code = phone.home_code(&paired).await;
+    let code = phone.code_for("home", &paired).await;
     // The app closes its own code: this one stays.
     server.cancel_invitation();
     let (_at_home, home) = Phone::pair(port, &code).await;
@@ -495,8 +505,187 @@ async fn the_home_screen_gets_a_way_in_of_its_own() {
     assert_eq!(server.devices().len(), 1);
     // Each of its two secrets uncovers what is said to who holds it.
     let mut at_home = Phone::come_back(port, &home).await;
-    let code = at_home.home_code(&home).await;
+    let code = at_home.code_for("home", &home).await;
     Phone::pair(port, &code).await;
+}
+
+/// An icon of the home screen without a code, that asks to join: `half` is its half of the key.
+/// Returns what it now has in common with the server.
+async fn ask_to_join(port: u16, half: [u8; 32]) -> (Phone, [u8; 32]) {
+    let mut icon = Phone::connect(port).await;
+    let public = x25519(half, X25519_BASEPOINT_BYTES);
+    icon.say(json!({"t": "ask", "key": hex(&public)})).await;
+    let theirs: [u8; 32] = unhex(icon.hear_a("asked").await["key"].as_str().unwrap())
+        .try_into()
+        .unwrap();
+    let both = Sha256::new().chain_update(public).chain_update(theirs);
+    let key = sign(&x25519(half, theirs), "join", &both.finalize());
+    (icon, key.try_into().unwrap())
+}
+
+fn uncover(message: &Value, field: &str, key: &[u8]) -> String {
+    let mask = sign(key, "home", &unhex(message["nonce"].as_str().unwrap()));
+    String::from_utf8(xor(&unhex(message[field].as_str().unwrap()), &mask)).unwrap()
+}
+
+#[tokio::test]
+async fn an_icon_joins_the_phone_it_is_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (code, port) = invite(&server);
+    let (mut phone, paired) = Phone::pair(port, &code).await;
+    let (mut icon, key) = ask_to_join(port, [7; 32]).await;
+
+    // The phone hears of it, with the number that the icon shows.
+    let question = phone.hear_a("join").await;
+    let number = u32::from_be_bytes(sign(&key, "number", &[0; 32])[..4].try_into().unwrap());
+    let number = format!("{:04}", number % 10_000);
+    let kept = Sha256::digest(&paired.secret);
+    assert_eq!(uncover(&question, "number", &kept), number);
+
+    // Another one takes its place: the answer to the first is worth nothing.
+    let (mut second, key_of_second) = ask_to_join(port, [8; 32]).await;
+    assert_eq!(icon.hear().await.unwrap(), json!({"t": "declined"}));
+    let id = question["id"].as_str().unwrap();
+    phone.say(json!({"t": "join", "id": id, "yes": true})).await;
+    let question = phone.hear_a("join").await;
+    let id = question["id"].as_str().unwrap().to_owned();
+
+    // The phone puts the icon to sleep while the person says yes in the browser.
+    second.socket.close(None).await.unwrap();
+    phone.say(json!({"t": "join", "id": id, "yes": true})).await;
+    assert_eq!(phone.hear_a("join").await, json!({"t": "join"}));
+    let (mut second, again) = ask_to_join(port, [8; 32]).await;
+    assert_eq!(again, key_of_second);
+    let accepted = second.hear_a("accepted").await;
+    let code = uncover(&accepted, "code", &again);
+    let (_home, home) = Phone::pair(port, &code).await;
+    assert_eq!(home.device, paired.device);
+    assert_ne!(home.secret, paired.secret);
+    assert_eq!(server.devices().len(), 1);
+    for (heard, secret) in [(&second.heard, &code), (&phone.heard, &number)] {
+        assert!(!heard.contains(secret.as_str()));
+    }
+
+    // It joined that phone, and goes with it.
+    server.remove(&paired.device);
+    let mut home = Phone::come_back(port, &home).await;
+    let refused = json!({"t": "refused", "why": "device"});
+    assert_eq!(home.hear().await.unwrap(), refused);
+}
+
+#[tokio::test]
+async fn an_icon_that_is_refused_stays_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (code, port) = invite(&server);
+    let (mut phone, _) = Phone::pair(port, &code).await;
+    for half in [[1; 32], [2; 32]] {
+        let (mut icon, _) = ask_to_join(port, half).await;
+        // What it says without an answer opens nothing.
+        icon.say(json!({"t": "toggle"})).await;
+        icon.say(json!({"t": "home"})).await;
+        let question = phone.hear_a("join").await;
+        let id = question["id"].as_str().unwrap();
+        phone
+            .say(json!({"t": "join", "id": id, "yes": false}))
+            .await;
+        assert_eq!(icon.hear().await.unwrap(), json!({"t": "declined"}));
+        assert_eq!(icon.hear().await, None);
+        assert_eq!(phone.hear_a("join").await, json!({"t": "join"}));
+    }
+    // No third time for now, nor with a key that gives the result away.
+    for half in [hex(&[9; 32]), hex(&[0; 32])] {
+        let mut icon = Phone::connect(port).await;
+        icon.say(json!({"t": "ask", "key": half})).await;
+        let refused = json!({"t": "refused", "why": "busy"});
+        assert_eq!(icon.hear().await.unwrap(), refused);
+    }
+    assert_eq!(server.devices().len(), 1);
+}
+
+#[tokio::test]
+async fn a_phone_keeps_its_ways_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (code, port) = invite(&server);
+    let (mut phone, first) = Phone::pair(port, &code).await;
+    let code = phone.code_for("home", &first).await;
+    let (_, icon) = Phone::pair(port, &code).await;
+    let code = phone.code_for("move", &first).await;
+    let (_, named) = Phone::pair(port, &code).await;
+
+    // Another address, where it scans again; then the name, that still knows it.
+    let (code, _) = invite(&server);
+    let (mut phone, scanned) = Phone::pair(port, &code).await;
+    assert_eq!(server.devices().len(), 2);
+    let code = phone.code_for("move", &scanned).await;
+    let (_, again) = Phone::pair_again(port, &code, Some(&named)).await;
+    assert_eq!(server.devices().len(), 1);
+
+    drop(server);
+    let (server, _requests) = start_at(dir.path(), port).await.unwrap();
+    let ways = [&first, &icon, &named, &scanned, &again];
+    for way in ways {
+        Phone::come_back(port, way).await.hear_a("welcome").await;
+    }
+    server.remove(&server.devices()[0].id);
+    for way in ways {
+        let refused = json!({"t": "refused", "why": "device"});
+        assert_eq!(
+            Phone::come_back(port, way).await.hear().await,
+            Some(refused)
+        );
+    }
+}
+
+/// What a page of 1.3.0, still open on a phone, reads: it goes by `t`, and by `build` of the
+/// welcome to load itself again.
+#[tokio::test]
+async fn a_phone_of_1_3_0_comes_back_after_the_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret: Vec<u8> = (0..32).collect();
+    let file = json!({"devices": [{
+        "id": "5f0c9a1be37d42688c1f6b0d9e2a7415", "name": "iPhone",
+        "pairedAt": 1_798_680_000, "lastSeen": 1_798_683_600,
+        "hash": hex(&Sha256::digest(&secret)),
+    }]});
+    std::fs::write(dir.path().join("phones.json"), file.to_string()).unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (_, port) = invite(&server);
+    let device = "5f0c9a1be37d42688c1f6b0d9e2a7415".into();
+    let mut phone = Phone::come_back(port, &Paired { device, secret }).await;
+    let welcome = phone.hear().await.unwrap();
+    assert_eq!(
+        (&welcome["t"], &welcome["computer"]),
+        (&json!("welcome"), &json!("Bureau"))
+    );
+    let page = http(
+        port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    let build = welcome["build"].as_str().unwrap();
+    assert!(page.contains(&format!("content=\"{build}\"")));
+    assert!(phone.heard.contains(&format!("\"build\":\"{build}\"")));
+}
+
+#[tokio::test]
+async fn phones_that_could_not_be_read_are_not_sent_away() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("phones.json")).unwrap();
+    let (server, _requests) = start(dir.path()).await;
+    let (_, port) = invite(&server);
+    let someone = Paired {
+        device: "someone".into(),
+        secret: vec![7; 32],
+    };
+    // More often than a stranger may try: it is not held against them.
+    for _ in 0..10 {
+        let mut phone = Phone::come_back(port, &someone).await;
+        assert_eq!(phone.hear().await, None);
+    }
+    assert!(server.devices().is_empty());
 }
 
 #[tokio::test]
@@ -551,7 +740,7 @@ async fn no_secret_goes_over_the_network_nor_to_the_logs() {
     phone.hear_a("answer").await;
     let mut back = Phone::come_back(port, &paired).await;
     back.hear_a("state").await;
-    let home = back.home_code(&paired).await;
+    let home = back.code_for("home", &paired).await;
     assert_eq!(home.len(), code.len());
     server.remove(&paired.device);
     phone.hear_a("removed").await;

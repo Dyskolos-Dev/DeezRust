@@ -65,10 +65,64 @@ export const pairProof = (code, nonce) => hex(hmac(text(code), join(text('pair')
 /** Our secret, which came hidden under the code. */
 export const uncover = (code, nonce, hidden) => hex(xor(unhex(hidden), hmac(text(code), join(text('secret'), nonce))));
 
-/** The code for the home screen, which came hidden under our secret. */
-export function uncoverHome(secret, nonce, hidden) {
-  const mask = hmac(sha256(unhex(secret)), join(text('home'), nonce));
+/** What came hidden under a key that DeezRust and we alone have. */
+export function uncoverUnder(key, nonce, hidden) {
+  const mask = hmac(key, join(text('home'), nonce));
   return String.fromCharCode(...xor(unhex(hidden), mask));
+}
+
+/** The code for the home screen, which came hidden under our secret. */
+export const uncoverHome = (secret, nonce, hidden) => uncoverUnder(sha256(unhex(secret)), nonce, hidden);
+
+// X25519 (RFC 7748), as written there: for a key used once, on a device of one's own.
+const P = 2n ** 255n - 19n;
+const mod = (n) => ((n % P) + P) % P;
+const number = (bytes) => bytes.reduceRight((sum, byte) => sum * 256n + BigInt(byte), 0n);
+
+function inverse(n) {
+  let [result, base] = [1n, n];
+  for (let power = P - 2n; power; power >>= 1n) {
+    if (power & 1n) result = mod(result * base);
+    base = mod(base * base);
+  }
+  return result;
+}
+
+const BASE = Uint8Array.from({ length: 32 }, (_, i) => (i ? 0 : 9));
+
+export function x25519(secret, point = BASE) {
+  const bytes = Uint8Array.from(secret);
+  bytes[0] &= 248;
+  bytes[31] = (bytes[31] & 127) | 64;
+  const k = number(bytes);
+  const x1 = number(point) & (2n ** 255n - 1n);
+  let [x2, z2, x3, z3] = [1n, 0n, x1, 1n];
+  let swap = 0n;
+  for (let t = 254n; t >= 0n; t--) {
+    const bit = (k >> t) & 1n;
+    if (swap ^ bit) [x2, z2, x3, z3] = [x3, z3, x2, z2];
+    swap = bit;
+    const [a, b, c, d] = [x2 + z2, x2 - z2, x3 + z3, x3 - z3];
+    const [aa, bb, da, cb] = [mod(a * a), mod(b * b), mod(d * a), mod(c * b)];
+    const e = aa - bb;
+    [x3, z3] = [mod((da + cb) ** 2n), mod(x1 * (da - cb) ** 2n)];
+    [x2, z2] = [mod(aa * bb), mod(e * (aa + 121665n * e))];
+  }
+  if (swap) [x2, z2] = [x3, z3];
+  let result = mod(x2 * inverse(z2));
+  return Uint8Array.from({ length: 32 }, () => { const byte = Number(result & 255n); result >>= 8n; return byte; });
+}
+
+/** What we have in common with DeezRust, from our secret and its half: see `agree` in src/crypto.rs. */
+export function agree(secret, theirs) {
+  const both = sha256(join(x25519(secret), theirs));
+  return hmac(x25519(secret, theirs), join(text('join'), both));
+}
+
+/** The four digits that the person compares. */
+export function digits(key) {
+  const signed = hmac(key, join(text('number'), new Uint8Array(32)));
+  return String(new DataView(signed.buffer).getUint32(0) % 10_000).padStart(4, '0');
 }
 
 /** Proves that we know our secret. */

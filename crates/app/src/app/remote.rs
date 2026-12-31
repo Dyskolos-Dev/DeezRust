@@ -75,7 +75,9 @@ pub type Start = Arc<dyn Fn(Config) -> BoxFuture<'static, Started>>;
 
 fn listen(config: Config) -> BoxFuture<'static, Started> {
     Box::pin(async move {
-        let (server, requests) = Server::start(config).await?;
+        let (mut server, requests) = Server::start(config).await?;
+        // The phones stay paired when the router gives this computer another address.
+        server.answer_to_name();
         Ok((Box::new(server) as Box<dyn Link>, requests))
     })
 }
