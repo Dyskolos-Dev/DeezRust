@@ -1,0 +1,107 @@
+//! The secrets, and the proofs that a phone holds one without sending it.
+//!
+//! The connection is plain HTTP, which anyone on the same Wi-Fi may be able to read: neither the
+//! code of the QR nor a phone's secret is ever sent as it is. The phone answers a `nonce`, new for
+//! each connection, with HMAC-SHA-256; what was read on the network proves nothing the next time.
+//!
+//! - Pairing: the phone sends `HMAC(code, "pair" + nonce)`. It receives its secret hidden under
+//!   `HMAC(code, "secret" + nonce)`: only who saw the QR can read it.
+//! - Coming back: the server keeps `hash = SHA-256(secret)`. The phone sends
+//!   `secret XOR HMAC(hash, "hello" + nonce)`; the server uncovers the secret, and hashes it. It is
+//!   how SCRAM (RFC 5802) goes about it: the file of hashes is not enough to come in.
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::{Digest, Sha256};
+use std::io;
+use subtle::ConstantTimeEq;
+
+/// A nonce, a secret, a hash or a proof.
+pub type Bytes32 = [u8; 32];
+
+pub fn random<const N: usize>() -> io::Result<[u8; N]> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+    Ok(bytes)
+}
+
+/// Digits and letters that cannot be taken for one another (Crockford's base 32): a code can be
+/// typed by who cannot scan it.
+const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+/// 26 characters of 5 bits: 130 bits of chance.
+pub fn random_code() -> io::Result<String> {
+    let letter = |byte: u8| char::from(ALPHABET[usize::from(byte % 32)]);
+    Ok(random::<26>()?.into_iter().map(letter).collect())
+}
+
+pub fn hash(secret: &Bytes32) -> Bytes32 {
+    Sha256::digest(secret).into()
+}
+
+pub fn sign(key: &[u8], purpose: &str, nonce: &Bytes32) -> Bytes32 {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC takes keys of any length");
+    mac.update(purpose.as_bytes());
+    mac.update(nonce);
+    mac.finalize().into_bytes().into()
+}
+
+/// In a time that says nothing of where they differ.
+pub fn same(a: &Bytes32, b: &Bytes32) -> bool {
+    a.ct_eq(b).into()
+}
+
+pub fn xor(mut a: Bytes32, b: Bytes32) -> Bytes32 {
+    a.iter_mut().zip(b).for_each(|(a, b)| *a ^= b);
+    a
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn unhex(text: &str) -> Option<Bytes32> {
+    let mut bytes = [0; 32];
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RFC 4231, test case 2, cut where the nonce would start.
+    #[test]
+    fn signatures_are_hmac_sha_256() {
+        let mut nonce = [0; 32];
+        nonce.copy_from_slice(b"at do ya want for nothing? 45678");
+        let mut whole = Hmac::<Sha256>::new_from_slice(b"Jefe").unwrap();
+        whole.update(b"what do ya want for nothing? 45678");
+        let whole: Bytes32 = whole.finalize().into_bytes().into();
+        assert_eq!(sign(b"Jefe", "wh", &nonce), whole);
+        assert_eq!(
+            hex(&Sha256::digest(b"abc")),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn hexadecimal_goes_both_ways() {
+        let bytes = random::<32>().unwrap();
+        assert_eq!(unhex(&hex(&bytes)), Some(bytes));
+        for wrong in ["", "00", &"g".repeat(64), &"é".repeat(32), &"0".repeat(66)] {
+            assert_eq!(unhex(wrong), None);
+        }
+    }
+
+    #[test]
+    fn codes_are_long_and_never_the_same() {
+        let (a, b) = (random_code().unwrap(), random_code().unwrap());
+        assert_ne!(a, b);
+        assert_eq!(a.len(), 26);
+        assert!(a.bytes().all(|c| ALPHABET.contains(&c)));
+    }
+}
