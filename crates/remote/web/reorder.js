@@ -3,8 +3,10 @@ import { $, EASE, calm, knock } from './dom.js';
 
 /** From this far of the edges of what is seen, the list scrolls: faster and faster. */
 const EDGE = 84;
-/** Pixels per millisecond, at the edge. */
+/** Pixels per millisecond, at the edge, once it has scrolled for `WARM` ms: a row that is only
+ * let go near an edge does not go far. */
 const FASTEST = 0.95;
+const WARM = 900;
 const DROP = 220;
 
 let lifted = false;
@@ -16,7 +18,7 @@ export const isLifted = () => lifted;
  * Lifts `el`, one of the equally high children of a list, `y` being where the finger is. Null when
  * there is nowhere to go; otherwise `move(y)` then `drop(cancelled)`. `dropped(row)` comes once it
  * rests: `row` is the one that is now above it, null for the top of the list, undefined when it is
- * where it was. The rows are left where they are seen until `rest()`.
+ * where it was. The rows are left where they are seen until `release()`.
  */
 export function lift(el, y, { asked, dropped }) {
   const items = [...el.parentElement.children];
@@ -35,6 +37,7 @@ export function lift(el, y, { asked, dropped }) {
   let finger = y;
   let slot = from;
   let turn = 0;
+  let since = 0;
   let then = performance.now();
   el.classList.add('lifted');
   knock();
@@ -65,8 +68,9 @@ export function lift(el, y, { asked, dropped }) {
     let speed = 0;
     if (up > 0 && finger < start.y - 4 && wanted() > -from * height) speed = -up;
     else if (down > 0 && finger > start.y + 4 && wanted() < (last - from) * height) speed = down;
-    if (!speed) return;
-    const share = Math.min(Math.abs(speed) / EDGE, 1);
+    if (!speed) { since = 0; return; }
+    since += time;
+    const share = Math.min(Math.abs(speed) / EDGE, 1) * Math.min(0.35 + since / WARM, 1);
     // Whole pixels: some browsers keep no others.
     scroll.scrollTop += Math.sign(speed) * Math.max(1, Math.round(share * share * FASTEST * time));
     place();
@@ -95,7 +99,7 @@ export function lift(el, y, { asked, dropped }) {
 }
 
 /** Puts the rows back in the hands of the page. */
-export function rest(rows) {
+export function release(rows) {
   for (const row of rows) {
     if (row.style.transform) row.style.transition = row.style.transform = '';
   }

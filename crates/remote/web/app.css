@@ -424,7 +424,7 @@ h1.large { font-size: 32px; line-height: 1.15; font-weight: 900; letter-spacing:
 .action .icon { width: 22px; height: 22px; color: var(--muted); }
 .action:disabled { opacity: .35; }
 .pair { display: flex; }
-.pair .action { flex: 1; padding-right: 8px; }
+.pair .action { flex: 1; padding-right: 0; white-space: nowrap; }
 .action small { display: block; font-size: 13.5px; font-weight: 400; color: var(--muted); }
 .action.danger, .action.danger .icon { color: var(--danger); }
 #sheet h2 { padding: 10px 24px 4px; font-size: 22px; font-weight: 700; letter-spacing: -.02em; }
@@ -531,6 +531,8 @@ body:not(.offline):has(#player[hidden]) #banner { top: auto; bottom: calc(var(--
 @media (max-width: 350px) {
   :root { --side: 16px; }
   .queue .row .main { gap: 11px; }
+  .pair .action { gap: 14px; }
+  .pair .action + .action { padding-left: 12px; }
   .queue .row .icon-button { width: 38px; }
   .hero .buttons { gap: 8px; }
   .hero .pill .icon { display: none; }

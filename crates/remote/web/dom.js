@@ -97,7 +97,9 @@ export function follow(el, { begin, move, end }) {
     };
   };
   el.addEventListener('pointerdown', (event) => {
-    if (start || !event.isPrimary || event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0) return;
+    // The end of the one before was lost: this is the only finger there is.
+    if (start && ours) end({ y: start.y, dx: 0, dy: 0, vx: 0, vy: 0, cancelled: true });
     start = { x: event.clientX, y: event.clientY, id: event.pointerId, target: event.target };
     ours = false;
     last = [];

@@ -2,7 +2,7 @@
 import { show } from './backdrop.js';
 import { $, EASE, art, calm, failed, follow, glide, h, icon, iconButton, knock, notice, settle, sized, toast } from './dom.js';
 import { ask, computer } from './link.js';
-import { isLifted, lift, rest } from './reorder.js';
+import { isLifted, lift, release } from './reorder.js';
 import { actions, get } from './state.js';
 import { t } from './texts.js';
 
@@ -343,9 +343,25 @@ let queueShown = '';
 /** The rows, by the name of their entry: the ones that stay are moved, not made again. */
 let rows = new Map();
 let withPast = false;
+/**
+ * A finger is on the list: drawn again under it, the row it is on would not hear the rest. It
+ * scrolls, or leaves, soon enough.
+ */
+let pressed = false;
+
+for (const name of ['pointerup', 'pointercancel']) {
+  addEventListener(name, (event) => {
+    if (!pressed || !event.isPrimary) return;
+    pressed = false;
+    // After the tap, which comes next.
+    setTimeout(renderQueue);
+  });
+}
 
 function queuePage() {
   queueList = h('div', { class: 'queue' });
+  pressed = false;
+  queueList.addEventListener('pointerdown', (event) => { if (event.isPrimary) pressed = true; });
   queueShown = '';
   rows = new Map();
   return page(t('tabQueue'), [h('div', { class: 'wide' }, h('div', { class: 'head' }, h('h1', { class: 'large', text: t('tabQueue') }))), queueList]);
@@ -430,7 +446,7 @@ function namer() {
 }
 
 function renderQueue() {
-  if (isLifted()) return;
+  if (isLifted() || pressed || !queueList) return;
   const { start, total, tracks } = get('queue');
   const index = get('index');
   const key = `${start} ${total} ${index} ${withPast} ${tracks.map((track) => track.id).join()}`;
@@ -468,7 +484,7 @@ function renderQueue() {
     next.length && h('div', { class: 'section-head wide' }, h('h2', { text: t('upNext') }), h('button', { class: 'text-button', text: t('clearQueue'), 'aria-label': t('clearAsk'), onclick: () => hooks.askClear() })), next.length && h('ul', {}, next),
     rest > 0 && h('p', { class: 'note', text: t('andMore', rest) }),
   ].filter(Boolean));
-  rest(rows.values());
+  release(rows.values());
   mark();
   if (current !== 'queue' || calm() || !before.size) return;
   for (const el of queueList.querySelectorAll('li')) {

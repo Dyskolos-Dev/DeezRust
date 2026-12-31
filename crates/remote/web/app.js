@@ -94,7 +94,8 @@ const sheetPanel = drawer(sheet, {
     onSheetClosed?.();
     onSheetClosed = null;
     // A screen reader goes on from where it was.
-    if (opener?.isConnected && document.activeElement === document.body) opener.focus({ preventScroll: true });
+    const lost = document.activeElement === document.body || sheet.contains(document.activeElement);
+    if (opener?.isConnected && lost) opener.focus({ preventScroll: true });
     opener = null;
   },
 });
