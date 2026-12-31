@@ -30,7 +30,8 @@ const PING: Duration = Duration::from_secs(10);
 const SILENCE: Duration = Duration::from_secs(30);
 /// At most one update of the state in this time.
 const PACE: Duration = Duration::from_millis(100);
-/// Messages of a phone: at once, then per second. A finger on the volume sends about ten.
+/// Messages of a phone: at once, then per second. A finger on the volume sends about ten. Pings
+/// count, from the first one: each has an answer, kept in memory until the phone reads it.
 const BURST: f64 = 60.0;
 const PER_SECOND: f64 = 25.0;
 /// Questions of a phone waiting for the app.
@@ -39,6 +40,7 @@ const PATIENCE: Duration = Duration::from_secs(30);
 
 struct Phone<S> {
     socket: WebSocketStream<S>,
+    allowed: Bucket,
 }
 
 /// The connection is over: closed, broken, too slow, or not behaving.
@@ -58,7 +60,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Phone<S> {
 
     /// The next message: its text, or None for a ping or a pong. Can be dropped and called again.
     async fn next(&mut self) -> Result<Option<String>, Over> {
-        match self.socket.next().await {
+        let message = self.socket.next().await;
+        if !self.allowed.take(Instant::now()) {
+            tracing::debug!("a phone talks too much: disconnected");
+            return Err(Over);
+        }
+        match message {
             Some(Ok(Message::Text(text))) => Ok(Some(text.as_str().to_owned())),
             Some(Ok(Message::Ping(_) | Message::Pong(_))) => Ok(None),
             _ => Err(Over),
@@ -87,7 +94,8 @@ where
         .max_message_size(Some(LARGEST_MESSAGE))
         .max_frame_size(Some(LARGEST_MESSAGE));
     let socket = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
-    let mut phone = Phone { socket };
+    let allowed = Bucket::new(BURST, PER_SECOND, Instant::now());
+    let mut phone = Phone { socket, allowed };
     if let Ok(Some((admitted, news))) = introduce(&mut phone, peer, user_agent, &shared).await {
         let _presence = Presence {
             shared: shared.clone(),
@@ -103,7 +111,7 @@ where
     // at once, and the phone never reads our last words.
     let goodbye = async {
         if phone.socket.close(None).await.is_ok() {
-            while let Some(Ok(_)) = phone.socket.next().await {}
+            while phone.next().await.is_ok() {}
         }
     };
     let _ = timeout(GOODBYE, goodbye).await;
@@ -174,7 +182,6 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
     let mut next_update = time::Instant::now();
     let mut heard = time::Instant::now();
     let mut ping = time::interval(PING);
-    let mut allowed = Bucket::new(BURST, PER_SECOND, Instant::now());
     // Dropped with the connection: nothing goes on for a phone that left.
     let mut questions = JoinSet::new();
     loop {
@@ -189,17 +196,15 @@ async fn converse<S: AsyncRead + AsyncWrite + Unpin>(
             message = phone.next() => {
                 heard = time::Instant::now();
                 let Some(text) = message? else { continue };
-                if !allowed.take(Instant::now()) {
-                    tracing::debug!("a phone talks too much: disconnected");
-                    return Err(Over);
-                }
                 // One that makes no sense comes from another version of the page: skipped.
                 match wire::read(&text) {
                     None => {}
                     Some(Wanted::Pong) => phone.say(wire::PONG).await?,
                     Some(Wanted::Home) => {
                         let code = shared.devices.invite_home(&admitted.device, Instant::now());
-                        phone.say(wire::home(&code.map_err(|_| Over)?)).await?;
+                        let nonce = crypto::random().map_err(|_| Over)?;
+                        let code = crypto::hide(&code.map_err(|_| Over)?, &admitted.key, &nonce);
+                        phone.say(wire::home(&crypto::hex(&nonce), &code)).await?;
                     }
                     Some(Wanted::Forget) => {
                         shared.devices.remove(&admitted.device);
@@ -242,4 +247,36 @@ fn ask(shared: &Shared, query: Query) -> impl std::future::Future<Output = Optio
     let (reply, answer) = oneshot::channel();
     shared.ask(Request::Query { query, reply });
     async move { timeout(PATIENCE, answer).await.ok()?.ok() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Language;
+    use crate::devices::Devices;
+    use tokio::io::AsyncWriteExt;
+
+    /// Each ping is answered, and the answers wait in memory for who does not read them.
+    #[tokio::test]
+    async fn a_flood_of_pings_is_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let devices = Devices::load(dir.path().join("phones.json"));
+        let (requests, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let shared = Shared::new("".into(), Language::English, devices, requests);
+        let (server, mut stranger) = tokio::io::duplex(1024);
+        let serving = run(server, [127, 0, 0, 1].into(), "", Arc::new(shared));
+        let flooding = async {
+            // 125 bytes, masked with zeros.
+            let mut ping = [0; 131];
+            ping[..2].copy_from_slice(&[0x89, 0x80 | 125]);
+            let mut taken = 0;
+            while taken < 20_000 && stranger.write_all(&ping).await.is_ok() {
+                taken += 1;
+            }
+            taken
+        };
+        let ((), taken) = tokio::join!(serving, flooding);
+        // The library reads 128 KiB ahead: about a thousand of them.
+        assert!(taken < 2000, "{taken} pings were read");
+    }
 }

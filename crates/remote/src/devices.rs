@@ -67,6 +67,8 @@ pub struct Devices {
 pub struct Admitted {
     pub device: String,
     pub connection: u64,
+    /// The hash of the secret it holds: what is hidden under it, this phone alone can read.
+    pub key: Bytes32,
     /// Ends when the phone is removed.
     pub removed: oneshot::Receiver<()>,
 }
@@ -200,7 +202,8 @@ impl Devices {
         };
         let invitation = inner.invitations.swap_remove(index);
         let hidden_secret = xor(secret, sign(invitation.code.as_bytes(), "secret", nonce));
-        let hash = hex(&hash(&secret));
+        let key = hash(&secret);
+        let hash = hex(&key);
         let seen = unix_now();
         let device = match invitation.device {
             Some(device) => {
@@ -212,7 +215,7 @@ impl Devices {
                 device
             }
             None => {
-                if let Some(before) = before.and_then(|p| inner.check(p, nonce)) {
+                if let Some((before, _)) = before.and_then(|p| inner.check(p, nonce)) {
                     inner.remove(&before);
                 }
                 inner.records.push(Record {
@@ -227,7 +230,7 @@ impl Devices {
             }
         };
         Ok(Some(Paired {
-            admitted: inner.admit(device),
+            admitted: inner.admit(device, key),
             hidden_secret,
         }))
     }
@@ -235,9 +238,9 @@ impl Devices {
     /// Lets in a phone that proves it knows its secret.
     pub fn hello(&self, proof: &Proof, nonce: &Bytes32) -> Option<Admitted> {
         let mut inner = self.inner();
-        let device = inner.check(proof, nonce)?;
+        let (device, key) = inner.check(proof, nonce)?;
         inner.seen(&device);
-        Some(inner.admit(device))
+        Some(inner.admit(device, key))
     }
 
     /// A connection ended.
@@ -259,8 +262,8 @@ impl Devices {
 }
 
 impl Inner {
-    /// The phone that sent `proof`, if it does hold its secret.
-    fn check(&self, proof: &Proof, nonce: &Bytes32) -> Option<String> {
+    /// The phone that sent `proof`, if it does hold its secret, and the hash of that secret.
+    fn check(&self, proof: &Proof, nonce: &Bytes32) -> Option<(String, Bytes32)> {
         let sent = unhex(&proof.proof)?;
         let record = self.records.iter().find(|r| r.id == proof.device)?;
         let hashes = [Some(&record.hash), record.home_hash.as_ref()];
@@ -268,11 +271,11 @@ impl Inner {
             .into_iter()
             .flatten()
             .filter_map(|h| unhex(h))
-            .any(|kept| same(&hash(&xor(sent, sign(&kept, "hello", nonce))), &kept))
-            .then(|| record.id.clone())
+            .find(|kept| same(&hash(&xor(sent, sign(kept, "hello", nonce))), kept))
+            .map(|kept| (record.id.clone(), kept))
     }
 
-    fn admit(&mut self, device: String) -> Admitted {
+    fn admit(&mut self, device: String, key: Bytes32) -> Admitted {
         let (alive, removed) = oneshot::channel();
         self.last_connection += 1;
         let connection = self.last_connection;
@@ -280,6 +283,7 @@ impl Inner {
         Admitted {
             device,
             connection,
+            key,
             removed,
         }
     }

@@ -65,6 +65,12 @@ export const pairProof = (code, nonce) => hex(hmac(text(code), join(text('pair')
 /** Our secret, which came hidden under the code. */
 export const uncover = (code, nonce, hidden) => hex(xor(unhex(hidden), hmac(text(code), join(text('secret'), nonce))));
 
+/** The code for the home screen, which came hidden under our secret. */
+export function uncoverHome(secret, nonce, hidden) {
+  const mask = hmac(sha256(unhex(secret)), join(text('home'), nonce));
+  return String.fromCharCode(...xor(unhex(hidden), mask));
+}
+
 /** Proves that we know our secret. */
 export function helloProof(secret, nonce) {
   const bytes = unhex(secret);
