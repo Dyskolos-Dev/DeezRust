@@ -171,17 +171,17 @@ async fn listen(port: u16) -> Result<TcpListener, StartError> {
     }
 }
 
-/// Until the phones could all be read.
+/// Reads the phones that could not be, and saves again what could not be.
 async fn recover(shared: Arc<Shared>) {
-    if !shared.devices.is_sealed() {
-        return;
-    }
+    let mut sealed = shared.devices.is_sealed();
     loop {
         let trying = shared.clone();
-        let done = tokio::task::spawn_blocking(move || trying.devices.recover());
-        if done.await.unwrap_or(true) {
+        let read = tokio::task::spawn_blocking(move || {
+            trying.devices.recover();
+            !trying.devices.is_sealed()
+        });
+        if read.await.unwrap_or(false) && std::mem::take(&mut sealed) {
             shared.tell_devices();
-            return;
         }
         tokio::time::sleep(RECOVERY).await;
     }
